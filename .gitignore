@@ -1,0 +1,8 @@
+/out/
+/work/
+/firmware/out/
+*.efi
+*.pfx
+*.pem
+*.key
+/boot/signing/
