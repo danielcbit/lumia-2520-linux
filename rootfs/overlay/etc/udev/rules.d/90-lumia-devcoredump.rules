@@ -1,0 +1,2 @@
+# Save GPU (and other) device coredumps before the kernel's 5-minute timeout drops them.
+ACTION=="add", SUBSYSTEM=="devcoredump", RUN+="/usr/local/sbin/lumia-devcoredump /sys%p"

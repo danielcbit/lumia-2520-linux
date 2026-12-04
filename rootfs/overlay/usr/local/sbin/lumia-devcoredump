@@ -1,0 +1,14 @@
+#!/bin/sh
+# lumia-devcoredump <sysfs path>: save a device coredump (msm GPU hang state) before
+# the kernel discards it (5 min timeout), then release it. Called from udev.
+set -u
+src="$1/data"
+out=/var/lib/lumia/gpu-hangs
+mkdir -p "$out"
+[ -e "$src" ] || exit 0
+f="$out/devcoredump-$(date +%Y%m%d-%H%M%S)-$(cat "$1/failing_device/uevent" 2>/dev/null | sed -n 's/^DRIVER=//p').txt"
+cat "$src" > "$f" 2>/dev/null
+echo 1 > "$src" 2>/dev/null
+# Keep the newest 20 dumps.
+ls -1t "$out"/devcoredump-* 2>/dev/null | tail -n +21 | xargs -r rm -f
+exit 0

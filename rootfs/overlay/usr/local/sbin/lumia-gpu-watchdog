@@ -1,0 +1,45 @@
+#!/bin/sh
+# lumia-gpu-watchdog: recover the desktop after an Adreno GPU reset.
+#
+# When msm's hangcheck resets the GPU, wlroots (labwc) reports "GPU reset" and loses
+# every GPU-side resource. labwc 0.8 / wlroots 0.18 do not rebuild the renderer, so the
+# screen stays black except for clients that redraw themselves. This watches the GUI
+# unit's journal, saves the hang evidence, and restarts the session.
+#
+# Env (for testing): WATCH_UNIT, RESTART_UNIT, HANG_DIR.
+set -u
+WATCH_UNIT=${WATCH_UNIT:-lumia-gui.service}
+RESTART_UNIT=${RESTART_UNIT:-lumia-gui.service}
+HANG_DIR=${HANG_DIR:-/var/lib/lumia/gpu-hangs}
+mkdir -p "$HANG_DIR"
+
+collect() {
+    d="$HANG_DIR/$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$d"
+    echo "$1" > "$d/trigger.txt"
+    journalctl -k -b --no-pager --since "-2min" > "$d/kernel.log" 2>&1
+    journalctl -u "$WATCH_UNIT" -b --no-pager --since "-2min" > "$d/gui.log" 2>&1
+    # devcoredumps are normally saved by the udev rule; copy any that are still pending.
+    for c in /sys/class/devcoredump/devcd*; do
+        [ -e "$c/data" ] && cat "$c/data" > "$d/$(basename "$c").devcoredump" 2>/dev/null
+    done
+    cat /sys/kernel/debug/dri/1/gpu > "$d/gpu-state.txt" 2>/dev/null
+    echo "$d"
+}
+
+# _SYSTEMD_UNIT= (not -u) so only messages from processes inside the unit count,
+# not systemd's own "Started ..." lines about it.
+last=0
+journalctl "_SYSTEMD_UNIT=$WATCH_UNIT" -f -n0 -o cat | while IFS= read -r line; do
+    case "$line" in
+        *"GPU reset"*)
+            now=$(cut -d. -f1 /proc/uptime)
+            [ $((now - last)) -lt 30 ] && continue
+            last=$now
+            d=$(collect "$line")
+            logger -t lumia-gpu-watchdog "GPU reset seen ($line); evidence in $d; restarting $RESTART_UNIT"
+            sleep 2
+            systemctl restart "$RESTART_UNIT"
+            ;;
+    esac
+done

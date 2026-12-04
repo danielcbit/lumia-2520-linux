@@ -1,0 +1,15 @@
+[Unit]
+Description=Lumia: record the command stream of GPU submits that hang (msm hangrd)
+# msm only writes to hangrd while a reader has it open, so keep one open for the whole boot.
+After=lumia-gui.service
+ConditionPathExists=/sys/kernel/debug/dri
+
+[Service]
+ExecStartPre=/bin/mkdir -p /var/lib/lumia/gpu-hangs
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do [ -e /sys/kernel/debug/dri/1/hangrd ] && exit 0; sleep 1; done; exit 1'
+ExecStart=/bin/sh -c 'exec cat /sys/kernel/debug/dri/1/hangrd > /var/lib/lumia/gpu-hangs/hangrd-$(date +%%Y%%m%%d-%%H%%M%%S).rd'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

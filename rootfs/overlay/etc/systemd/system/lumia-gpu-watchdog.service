@@ -1,0 +1,11 @@
+[Unit]
+Description=Lumia: restart the desktop after an Adreno GPU reset
+After=lumia-gui.service systemd-journald.service
+
+[Service]
+ExecStart=/usr/local/sbin/lumia-gpu-watchdog
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
