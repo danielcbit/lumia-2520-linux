@@ -1,6 +1,6 @@
 # Kernel: the rx113-v1 series
 
-Linux **v7.3.7** plus the 29 patches in `patches/`, configured with
+Linux **v7.3.7** plus the 31 patches in `patches/`, configured with
 `rx113_defconfig`. `SERIES` lists them with the expected tree hash;
 `build.sh` downloads the v7.3.7 tarball from kernel.org, applies the series
 with `git am`, checks the tree hash, embeds `out/initramfs` and builds
@@ -22,6 +22,7 @@ To use another tree: `git am kernel/patches/*.patch` on top of v7.3.7, then
 | 21-23 | DT | Nokia Lumia 2520 binding, common Microsoft/Nokia MSM8974 dtsi, RX-113 board | 22: Korelis Labs; 21, 23: this project | upstream |
 | 24 | DRM | simpledrm: write-combined GEM buffers on ARM (stale cache with a render-only GPU) | this project | RFC |
 | 25-29 | `[DEVICE-LOCAL]` | ChipIdea non-posted AHB writes and no runtime PM; never autosuspend root hubs or the NanoKVM; slower SDIO probe on the WLAN host; ath6kl `ht_force` and `force_recovery` parameters | this project | **not for upstream** as they are |
+| 30-31 | GPU rail | adreno: attach a separate rail power domain ("gx" GDSC + "gfx" rail with required-opps); RX-113 DT votes VDD_GFX per GPU OPP | this project | 30: upstream (RFC); 31: rail levels not yet checked against downstream kgsl |
 
 Where a carried patch was modified, the commit message says so in a
 `[Daniel: ...]` line before the carrier's Signed-off-by.

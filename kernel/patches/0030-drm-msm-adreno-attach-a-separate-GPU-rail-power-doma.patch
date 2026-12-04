@@ -1,0 +1,105 @@
+From c19b5654215905e55bf39ef4c9e2ca4cdc101b5c Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Fri, 4 Dec 2026 18:01:16 +0000
+Subject: [PATCH 30/31] drm/msm/adreno: attach a separate GPU rail power domain
+
+On MSM8974 the Adreno 330 rail (VDD_GFX) is an RPM-managed corner that
+is separate from the OXILICX GDSC. Describing it as a second power
+domain of the GPU node does not work: with more than one domain the
+driver core attaches none, so the GDSC is no longer powered with the
+GPU and the rail never gets a vote. When nothing votes VDD_GFX, the
+rpmpd sync_state() hands it to the RPM at corner 0 and the rail stays
+at whatever voltage the RPM leaves it, whatever the core clock.
+
+If the node has more than one power domain, attach "gx" (the GDSC) and
+"gfx" (the rail) by name, linking only "gfx" to the OPP table. The
+required-opps of the GPU OPPs then make dev_pm_opp_set_rate() vote the
+rail level that matches the core clock, and the runtime-PM device links
+keep both domains powered together with the GPU.
+
+Nodes with a single power domain are not affected.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/gpu/drm/msm/adreno/adreno_gpu.c | 50 +++++++++++++++++++++++++
+ 1 file changed, 50 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+index dadfe4c69..df9fb074d 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+@@ -11,7 +11,9 @@
+ #include <linux/firmware/qcom/qcom_pas.h>
+ #include <linux/firmware/qcom/qcom_scm.h>
+ #include <linux/kernel.h>
++#include <linux/of.h>
+ #include <linux/of_reserved_mem.h>
++#include <linux/pm_domain.h>
+ #include <linux/pm_opp.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/mdt_loader.h>
+@@ -1191,6 +1193,49 @@ int adreno_read_speedbin(struct device *dev, u32 *speedbin)
+ 	return nvmem_cell_read_variable_le_u32(dev, "speed_bin", speedbin);
+ }
+ 
++/*
++ * GPUs without a GMU whose rail is a separate performance domain (e.g. the
++ * RPM-managed VDD_GFX corner on MSM8974) list it after the GDSC:
++ *
++ *	power-domains = <&mmcc OXILICX_GDSC>, <&rpmpd MSM8974_VDDGFX>;
++ *	power-domain-names = "gx", "gfx";
++ *
++ * With more than one domain the driver core attaches none, so attach both
++ * here. Only "gfx" is linked to the OPP table: its required-opps then make
++ * dev_pm_opp_set_rate() vote the rail level that matches the core clock.
++ * The runtime-PM device links power both domains with the GPU.
++ */
++static int adreno_attach_power_domains(struct device *dev)
++{
++	static const char * const gx_name[] = { "gx" };
++	static const char * const rail_name[] = { "gfx" };
++	const struct dev_pm_domain_attach_data gx = {
++		.pd_names = gx_name,
++		.num_pd_names = ARRAY_SIZE(gx_name),
++	};
++	const struct dev_pm_domain_attach_data rail = {
++		.pd_names = rail_name,
++		.num_pd_names = ARRAY_SIZE(rail_name),
++		.pd_flags = PD_FLAG_REQUIRED_OPP,
++	};
++	struct dev_pm_domain_list *list;
++	int ret;
++
++	if (of_count_phandle_with_args(dev->of_node, "power-domains",
++				       "#power-domain-cells") < 2)
++		return 0;
++
++	ret = devm_pm_domain_attach_list(dev, &gx, &list);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "failed to attach the gx domain\n");
++
++	ret = devm_pm_domain_attach_list(dev, &rail, &list);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "failed to attach the gfx rail domain\n");
++
++	return 0;
++}
++
+ int adreno_gpu_init(struct drm_device *drm, struct platform_device *pdev,
+ 		struct adreno_gpu *adreno_gpu,
+ 		const struct adreno_gpu_funcs *funcs, int nr_rings)
+@@ -1229,6 +1274,11 @@ int adreno_gpu_init(struct drm_device *drm, struct platform_device *pdev,
+ 			devm_pm_opp_set_clkname(dev, "core");
+ 	}
+ 
++	/* Needs the OPP table created above, before it is populated. */
++	ret = adreno_attach_power_domains(dev);
++	if (ret)
++		return ret;
++
+ 	gpu_name = devm_kasprintf(dev, GFP_KERNEL, "%"ADRENO_CHIPID_FMT,
+ 			ADRENO_CHIPID_ARGS(config->chip_id));
+ 	if (!gpu_name)
+-- 
+2.39.5
+

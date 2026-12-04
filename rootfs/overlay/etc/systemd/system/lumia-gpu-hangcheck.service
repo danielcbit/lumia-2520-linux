@@ -1,0 +1,19 @@
+[Unit]
+Description=Lumia: raise the msm GPU hangcheck period to 2000 ms
+# msm's default (500 ms) declares a hang when one submit runs longer than the
+# period, and the forced GPU reset blanks labwc. Each of the four logged hangs
+# had exactly one labwc submit outstanding; whether it was slow or stuck is not
+# known. 2 s lets a slow submit finish and still recovers a stuck GPU.
+# Override with HANGCHECK_MS in /etc/default/lumia-gpu-hangcheck.
+After=lumia-gui.service
+ConditionPathExists=/sys/kernel/debug/dri
+
+[Service]
+Type=oneshot
+Environment=HANGCHECK_MS=2000
+EnvironmentFile=-/etc/default/lumia-gpu-hangcheck
+ExecStart=/bin/sh -c 'for i in $(seq 1 30); do for f in /sys/kernel/debug/dri/*/hangcheck_period_ms; do [ -e "$f" ] && echo "$HANGCHECK_MS" > "$f" && found=1; done; [ -n "$found" ] && exit 0; sleep 1; done; echo "no msm hangcheck_period_ms" >&2; exit 1'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

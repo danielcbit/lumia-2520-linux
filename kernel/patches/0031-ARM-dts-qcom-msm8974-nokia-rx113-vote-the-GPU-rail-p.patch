@@ -1,0 +1,60 @@
+From e9c0301e85ef2d47790c46fc5ebfe58d33f9a551 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Fri, 4 Dec 2026 18:01:16 +0000
+Subject: [PATCH 31/31] ARM: dts: qcom: msm8974-nokia-rx113: vote the GPU rail
+ per OPP
+
+Nothing votes the VDD_GFX corner on this board, so rpmpd's sync_state()
+releases it to corner 0 and the Adreno 330 rail stays where the RPM
+leaves it at every core clock. The GPU hangs seen under load have not
+been pinned on this, but an unvoted rail is a possible cause.
+
+Add the rail as a second GPU power domain, named "gfx" next to the
+OXILICX GDSC, and give each GPU OPP the matching rail level:
+320 MHz turbo, 200 MHz nominal and 27 MHz SVS.
+
+[DEVICE-LOCAL] until the levels are checked against the downstream
+kgsl tables for MSM8974; they are chosen conservatively high.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ .../dts/qcom/qcom-msm8974-nokia-rx113.dts     | 20 +++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts
+index f22f71a69..38abcf1dd 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts
+@@ -105,9 +105,29 @@ wlan_pwrseq: mmc-pwrseq {
+ };
+ 
+ &gpu {
++	/*
++	 * Without a consumer, rpmpd's sync_state votes the VDD_GFX corner to 0
++	 * and the rail stays wherever the RPM leaves it. Vote it per OPP.
++	 */
++	power-domains = <&mmcc OXILICX_GDSC>, <&rpmpd MSM8974_VDDGFX>;
++	power-domain-names = "gx", "gfx";
+ 	status = "okay";
+ };
+ 
++&gpu_opp_table {
++	opp-320000000 {
++		required-opps = <&rpmpd_opp_turbo>;
++	};
++
++	opp-200000000 {
++		required-opps = <&rpmpd_opp_nom>;
++	};
++
++	opp-27000000 {
++		required-opps = <&rpmpd_opp_svs_soc>;
++	};
++};
++
+ &mdp_iommu {
+ 	/* Secure (TZ-managed); display still uses simple-framebuffer */
+ 	status = "disabled";
+-- 
+2.39.5
+

@@ -61,7 +61,7 @@ GRUB jumps into a raw zImage instead of calling the EFI stub. See
 
 | Path | Contents |
 |---|---|
-| `kernel/` | The `rx113-v1` patch series on Linux v7.3.7 (29 patches), `rx113_defconfig`, build script |
+| `kernel/` | The `rx113-v1` patch series on Linux v7.3.7 (31 patches), `rx113_defconfig`, build script |
 | `initramfs/` | Rescue initramfs scripts (SD root selection, Wi-Fi power-up, NanoKVM USB network) and its build script |
 | `boot/shim/` | Patches to [imbushuo/boot-shim](https://github.com/imbushuo/boot-shim) and the build script |
 | `boot/grub/` | GRUB 2.12 patch, embedded configuration, kernel command line |
@@ -74,7 +74,7 @@ GRUB jumps into a raw zImage instead of calling the EFI stub. See
 ## Upstream status
 
 The kernel series is being prepared for upstream submission. Patches
-1-24 are written for upstream review. Patches 25-29 are tagged
+1-24 and 30-31 are written for upstream review. Patches 25-29 are tagged
 `[DEVICE-LOCAL]`: they are workarounds for this device or this bench and are
 not meant for upstream as they are. Three patches come from the
 [Lumia 1520 port by Korelis Labs](https://github.com/KorelisLabs/lumia-1520-mainline)
