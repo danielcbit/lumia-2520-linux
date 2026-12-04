@@ -47,6 +47,9 @@ while IFS= read -r rec; do
             d=$(collect "$line")
             logger -t lumia-gpu-watchdog "GPU reset seen ($line); evidence in $d; restarting $RESTART_UNIT"
             sleep 2
+            # A GPU reset is not a crash loop: clear the unit's start limit (3 per
+            # 2 min, meant for real crashes) so back-to-back hangs still recover.
+            systemctl reset-failed "$RESTART_UNIT" 2>/dev/null
             systemctl restart "$RESTART_UNIT"
             ;;
     esac
