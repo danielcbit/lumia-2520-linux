@@ -1,0 +1,15 @@
+{
+  "layer": "top", "position": "top", "height": 30,
+  "modules-left": ["custom/apps", "wlr/taskbar"],
+  "modules-center": ["clock"],
+  "tray": { "spacing": 8 },
+  "modules-right": ["tray", "network#wifi", "network#lte", "cpu", "memory", "temperature"],
+  "custom/apps": { "format": "\uf0c9  Apps", "on-click": "fuzzel", "tooltip": false },
+  "wlr/taskbar": { "format": "{title:.24}", "on-click": "activate", "on-click-middle": "close" },
+  "clock": { "format": "{:%a %d %b  %H:%M}" },
+  "network#wifi": { "interface": "wlan0", "format-wifi": "\uf1eb {essid} {signalStrength}%", "format-disconnected": "\uf1eb off", "tooltip-format": "{ipaddr} {frequency} GHz" },
+  "network#lte": { "interface": "wwan0", "format": "LTE {ipaddr}", "format-disconnected": "LTE off", "format-linked": "LTE no IP" },
+  "cpu": { "format": "CPU {usage}%", "interval": 5 },
+  "memory": { "format": "RAM {used:0.1f}G", "interval": 10 },
+  "temperature": { "format": "{temperatureC}\u00b0C", "critical-threshold": 80 }
+}

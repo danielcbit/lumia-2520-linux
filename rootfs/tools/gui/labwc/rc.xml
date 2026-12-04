@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <theme><name></name><cornerRadius>4</cornerRadius>
+    <font place="ActiveWindow"><name>DejaVu Sans</name><size>11</size></font></theme>
+  <keyboard>
+    <default />
+    <keybind key="W-Return"><action name="Execute" command="foot" /></keybind>
+    <keybind key="W-space"><action name="Execute" command="fuzzel" /></keybind>
+    <keybind key="W-e"><action name="Execute" command="thunar" /></keybind>
+    <keybind key="W-q"><action name="Close" /></keybind>
+    <keybind key="W-Up"><action name="ToggleMaximize" /></keybind>
+  </keyboard>
+  <mouse><default /></mouse>
+</labwc_config>

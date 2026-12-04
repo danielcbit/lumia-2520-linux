@@ -12,6 +12,10 @@ RUN sed -i 's/^Components: main$/Components: main non-free-firmware/' /etc/apt/s
       wpasupplicant iw wireless-regdb iperf3 network-manager polkitd \
       firmware-atheros firmware-qcom-soc \
       libqmi-utils rmtfs qrtr-tools tqftpserv \
+      libgl1-mesa-dri libegl1 libgles2 mesa-utils mesa-utils-bin kmscube libdrm-tests \
+      glmark2-es2-drm glmark2-es2-wayland labwc foot seatd xwayland \
+      waybar fuzzel swaybg mako-notifier thunar gvfs mousepad libnotify-bin falkon \
+      fonts-dejavu-core fonts-font-awesome adwaita-icon-theme xdg-utils \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 # Patched ModemManager (userspace/modemmanager), held so apt keeps it.
 COPY debs/ /tmp/debs/
@@ -50,9 +54,16 @@ RUN set -e; T=/tmp/tools; \
     install -m 644 $T/nm/rx113-nm-wifi-kick.service /etc/systemd/system/; \
     echo "net.ipv4.ping_group_range = 0 2147483647" > /etc/sysctl.d/60-ping-group.conf; \
     echo "precedence ::ffff:0:0/96  100" >> /etc/gai.conf; \
+    # labwc desktop for user lumia
+    install -d -o lumia -g lumia /home/lumia/.config/fuzzel; \
+    cp -r $T/gui/labwc $T/gui/waybar /home/lumia/.config/; \
+    install -m 644 $T/gui/fuzzel.ini /home/lumia/.config/fuzzel/fuzzel.ini; \
+    chown -R lumia:lumia /home/lumia/.config; \
+    install -d /etc/systemd/system/lumia-gui.service.d; \
+    install -m 644 $T/gui/lumia-gui-dbus.conf /etc/systemd/system/lumia-gui.service.d/10-dbus-session.conf; \
     chmod 755 /usr/local/sbin/*; \
     systemctl enable lumia-usb-nopm.service lumia-nanokvm-net.service lumia-usb-nomass.service \
-        lumia-wlan-power.service lumia-boot-ok.service ssh.service \
+        lumia-wlan-power.service lumia-boot-ok.service lumia-gui.service seatd.service ssh.service \
         systemd-timesyncd.service systemd-networkd.service systemd-resolved.service \
         NetworkManager.service ModemManager.service rx113-lte.service rx113-nm-wifi-kick.service; \
     systemctl disable rmtfs.service tqftpserv.service wpa_supplicant.service 2>/dev/null || true; \

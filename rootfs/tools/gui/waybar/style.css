@@ -1,0 +1,7 @@
+* { font-family: "DejaVu Sans", "Font Awesome 6 Free"; font-size: 13px; }
+window#waybar { background: rgba(20,28,38,0.92); color: #e6e6e6; }
+#custom-apps { padding: 0 12px; background: #2f6fb0; }
+#taskbar button { padding: 0 8px; color: #cfcfcf; }
+#taskbar button.active { background: #3a4a5c; }
+#clock, #network, #cpu, #memory, #temperature { padding: 0 10px; }
+#temperature.critical { color: #ff6b6b; }

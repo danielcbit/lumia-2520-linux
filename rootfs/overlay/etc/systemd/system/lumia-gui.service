@@ -1,0 +1,29 @@
+[Unit]
+Description=labwc desktop (display: simpledrm card0, render: Adreno 330 via msm renderD128)
+Requires=seatd.service
+After=seatd.service systemd-user-sessions.service systemd-udev-settle.service
+# The GPU path needs the MSM8974 IOMMU support of the rx113 kernel series (7.x).
+ConditionKernelVersion=>=7
+ConditionPathExists=!/etc/lumia/nogui
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+User=lumia
+Group=lumia
+SupplementaryGroups=video render input
+RuntimeDirectory=lumia-gui
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/lumia-gui
+Environment=LIBSEAT_BACKEND=seatd
+Environment=WLR_DRM_DEVICES=/dev/dri/card0
+Environment=WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128
+Environment=WLR_RENDERER=gles2
+Environment=XDG_CURRENT_DESKTOP=labwc:wlroots
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do [ -e /dev/dri/renderD128 ] && [ -e /dev/dri/card0 ] && exit 0; sleep 1; done; echo "no renderD128/card0" >&2; exit 1'
+ExecStart=/usr/bin/labwc
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

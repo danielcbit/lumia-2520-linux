@@ -1,0 +1,6 @@
+# RX113 lightweight session
+swaybg -c '#1e2a38' >/dev/null 2>&1 &
+waybar >/dev/null 2>&1 &
+mako >/dev/null 2>&1 &
+nm-applet --indicator >/dev/null 2>&1 &
+foot &
