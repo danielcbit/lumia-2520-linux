@@ -1,0 +1,44 @@
+From 34edfffb35397b71b398ffd7a9df73bc1538ec2f Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Wed, 2 Dec 2026 22:17:35 -0700
+Subject: [PATCH 26/29] [DEVICE-LOCAL] usb: core: never autosuspend the root
+ hub or a NanoKVM
+
+On the Lumia 2520 the ChipIdea host does not reliably resume from
+autosuspend; a NanoKVM (3346:1009) used as keyboard/mouse/RNDIS then
+stops responding with NETDEV WATCHDOG TX timeouts. Refuse autosuspend
+for root hubs and for that device. usbcore.autosuspend=-1 on the
+command line covers the remaining devices.
+
+Not for upstream: a hack. The real fix is in the ChipIdea/MSM resume
+path.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/usb/core/driver.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/usb/core/driver.c b/drivers/usb/core/driver.c
+index 9af018427..2ff28dda9 100644
+--- a/drivers/usb/core/driver.c
++++ b/drivers/usb/core/driver.c
+@@ -1935,6 +1935,16 @@ static int autosuspend_check(struct usb_device *udev)
+ 	if (udev->state == USB_STATE_NOTATTACHED)
+ 		return -ENODEV;
+ 
++	/*
++	 * Lumia 2520: the ChipIdea host does not reliably resume from
++	 * suspend, which kills a NanoKVM RNDIS/HID link (NETDEV WATCHDOG TX
++	 * timeout). Never autosuspend the root hub or the NanoKVM (3346:1009).
++	 */
++	if (!udev->parent ||
++	    (le16_to_cpu(udev->descriptor.idVendor) == 0x3346 &&
++	     le16_to_cpu(udev->descriptor.idProduct) == 0x1009))
++		return -EBUSY;
++
+ 	/* Fail if autosuspend is disabled, or any interfaces are in use, or
+ 	 * any interface drivers require remote wakeup but it isn't available.
+ 	 */
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,61 @@
+From 56c4dadb96bc44d72a52c3cfbdf4067fcaf47551 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Wed, 2 Dec 2026 22:15:32 -0700
+Subject: [PATCH 20/29] wifi: ath6kl: use channel and BSSID hints when
+ connecting
+
+ath6kl_cfg80211_connect() only looks at sme->channel and sme->bssid.
+Current wpa_supplicant leaves both NULL unless the network is pinned to
+a frequency or BSSID, and passes sme->channel_hint and sme->bssid_hint
+instead. The firmware then has to find the BSS by itself; on an AR6004
+(hw3.0, firmware 3.5.0.349) this does not succeed on 5 GHz before the
+supplicant's association timeout, so every connection attempt fails.
+
+Fall back to the hints when the fixed parameters are not given, and
+reset vif->ch_hint so a channel from a previous connection is not
+reused.
+
+With this, an unpinned WPA2 network on a 5 GHz channel associates on
+the first attempt (connect_cmd carries freq 5200 and the BSSID; assoc
+status 0).
+
+Tested on Nokia Lumia 2520 (MSM8974, AR6004 over SDIO).
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/net/wireless/ath/ath6kl/cfg80211.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath6kl/cfg80211.c b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+index 626b3908d..e67541832 100644
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.c
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+@@ -537,12 +537,25 @@ static int ath6kl_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
+ 	vif->ssid_len = sme->ssid_len;
+ 	memcpy(vif->ssid, sme->ssid, sme->ssid_len);
+ 
++	/*
++	 * wpa_supplicant normally passes only channel_hint/bssid_hint unless
++	 * the network is pinned to a BSSID or frequency. Without them the
++	 * firmware has to find the BSS by itself, which the AR6004 does not
++	 * manage on 5 GHz before the supplicant's association timeout. Use
++	 * the hints as a fallback, and do not keep a stale channel from a
++	 * previous connection.
++	 */
++	vif->ch_hint = 0;
+ 	if (sme->channel)
+ 		vif->ch_hint = sme->channel->center_freq;
++	else if (sme->channel_hint)
++		vif->ch_hint = sme->channel_hint->center_freq;
+ 
+ 	memset(vif->req_bssid, 0, sizeof(vif->req_bssid));
+ 	if (sme->bssid && !is_broadcast_ether_addr(sme->bssid))
+ 		memcpy(vif->req_bssid, sme->bssid, sizeof(vif->req_bssid));
++	else if (sme->bssid_hint && !is_broadcast_ether_addr(sme->bssid_hint))
++		memcpy(vif->req_bssid, sme->bssid_hint, sizeof(vif->req_bssid));
+ 
+ 	ath6kl_set_wpa_version(vif, sme->crypto.wpa_versions);
+ 
+-- 
+2.54.0 (Apple Git-157)
+

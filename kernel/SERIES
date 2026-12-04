@@ -1,0 +1,33 @@
+# rx113-v1: Linux v7.3.7 + 29 patches for the Nokia Lumia 2520 (RX-113)
+base: v7.3.7 e1447e1265ee1fd287d6caa579bc766627ff8123
+tree: d95d16720dc044cb963695e7295bf2dcfc67e9eb  (kernel.org tarball, i.e. without the export-ignored Documentation/.renames.txt)
+
+ 1  6f23bef00 clk: qcom: mmcc-msm8974: add GENPD_FLAG_NO_STAY_ON
+ 2  b131c739a dt-bindings: iommu: qcom,iommu: document the MSM8974 IOMMUs
+ 3  10379ffe4 iommu: arm-smmu: add global register definitions used by the QSMMU
+ 4  2ad9924be iommu: qcom_iommu: extract context bank programming into a helper
+ 5  ccdb46809 iommu: qcom_iommu: support the short-descriptor pagetable format
+ 6  34a840214 iommu: qcom_iommu: handle the SMMU global register space
+ 7  16a24f049 iommu: qcom_iommu: support non-TZ-managed instances
+ 8  ac02997c7 iommu: qcom_iommu: restore context bank state after power collapse
+ 9  08ab5e73b iommu: qcom_iommu: halt the micro-MMU while programming context banks
+10  0189463b9 iommu: qcom_iommu: allow faulting transactions to terminate
+11  6470797e1 iommu: qcom_iommu: program BFP (prefetch) settings
+12  ec51f8d17 iommu: qcom_iommu: add the MSM8974 instances
+13  c1879226d ARM: dts: qcom: msm8974: add the IOMMUs
+14  1fa33d622 net: wwan: qcom_bam_dmux: reset remote channels when the modem goes down
+15  8f25f9278 dt-bindings: arm: cpus: add microsoft,parking-protocol enable-method
+16  958105398 ARM: qcom: boot secondary CPUs through the Microsoft Parking Protocol
+17  57cf39a68 net: wwan: qcom_bam_dmux: do not pad already aligned packets
+18  148d0c521 net: wwan: qcom_bam_dmux: account rx/tx packets in netdev stats
+19  faa001c7a net: wwan: qcom_bam_dmux: resynchronize power control after a modem restart
+20  56c4dadb9 wifi: ath6kl: use channel and BSSID hints when connecting
+21  35b26d210 dt-bindings: arm: qcom: Document Nokia Lumia 2520
+22  f33d130b8 ARM: dts: qcom: add common dtsi for Microsoft/Nokia MSM8974 Lumias
+23  fdd5c7c40 ARM: dts: qcom: add Nokia Lumia 2520
+24  d77a008c2 drm/sysfb: simpledrm: map GEM buffers write-combined on ARM
+25  de698a02b [DEVICE-LOCAL] usb: chipidea: msm: non-posted AHB writes and no runtime PM
+26  34edfffb3 [DEVICE-LOCAL] usb: core: never autosuspend the root hub or a NanoKVM
+27  8e2c69128 [DEVICE-LOCAL] mmc: core: slow down the SDIO probe on the Lumia 2520 WLAN host
+28  1bfce3bf7 [DEVICE-LOCAL] wifi: ath6kl: add ht_force module parameter
+29  8b0f8553a [DEVICE-LOCAL] wifi: ath6kl: add force_recovery module parameter

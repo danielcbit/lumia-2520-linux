@@ -1,0 +1,52 @@
+From 148d0c5219b1356c2c25f74cf64745c1b6e33e9a Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Wed, 2 Dec 2026 22:14:53 -0700
+Subject: [PATCH 18/29] net: wwan: qcom_bam_dmux: account rx/tx packets in
+ netdev stats
+
+The bam_dmux netdevs never update their statistics, so "ip -s link"
+and ModemManager/NetworkManager traffic counters always show zero.
+
+Use the core per-CPU tstats (NETDEV_PCPU_STAT_TSTATS) and count
+packets on transmit and on receive.
+
+Tested on Nokia Lumia 2520 (MSM8974, RX-113).
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/net/wwan/qcom_bam_dmux.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/net/wwan/qcom_bam_dmux.c b/drivers/net/wwan/qcom_bam_dmux.c
+index 21e48c191..e6be9eb46 100644
+--- a/drivers/net/wwan/qcom_bam_dmux.c
++++ b/drivers/net/wwan/qcom_bam_dmux.c
+@@ -352,6 +352,8 @@ static netdev_tx_t bam_dmux_netdev_start_xmit(struct sk_buff *skb,
+ 	struct bam_dmux_skb_dma *skb_dma;
+ 	int active, ret;
+ 
++	dev_sw_netstats_tx_add(netdev, 1, skb->len);
++
+ 	skb_dma = bam_dmux_tx_queue(dmux, skb);
+ 	if (!skb_dma)
+ 		return NETDEV_TX_BUSY;
+@@ -435,6 +437,7 @@ static const struct device_type wwan_type = {
+ 
+ static void bam_dmux_netdev_setup(struct net_device *dev)
+ {
++	dev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
+ 	dev->netdev_ops = &bam_dmux_ops;
+ 
+ 	dev->type = ARPHRD_RAWIP;
+@@ -545,6 +548,8 @@ static void bam_dmux_cmd_data(struct bam_dmux_skb_dma *skb_dma)
+ 	skb_trim(skb, hdr->len);
+ 	skb->dev = netdev;
+ 
++	dev_sw_netstats_rx_add(netdev, skb->len);
++
+ 	/* Only Raw-IP/QMAP is supported by this driver */
+ 	switch (skb->data[0] & 0xf0) {
+ 	case 0x40:
+-- 
+2.54.0 (Apple Git-157)
+

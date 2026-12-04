@@ -1,0 +1,106 @@
+From d77a008c25c22b29a3d7c733f89bedf6aa1f0923 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Wed, 2 Dec 2026 22:17:17 -0700
+Subject: [PATCH 24/29] drm/sysfb: simpledrm: map GEM buffers write-combined on
+ ARM
+
+simpledrm reads its dumb buffers with the CPU when it copies damage to
+the firmware framebuffer. When a non-coherent device writes those
+buffers through dma-buf - for example a render-only GPU used by
+wlroots via WLR_RENDER_DRM_DEVICE - nothing invalidates the stale
+cache lines in the cached shmem mapping, so the copy picks up partly
+stale data. On MSM8974 / Adreno 330 this shows as persistent cursor
+and window trails.
+
+Map the buffers write-combined on ARM/ARM64, as lima and panfrost do,
+and dma-map the pages once on first framebuffer access so dirty lines
+left in the cached kernel alias (from page zeroing) are written back.
+Add a map_wc module parameter to restore the old behaviour.
+
+RFC: is a per-driver WC default acceptable here, or should this be
+solved in the shmem helpers / dma-buf import path instead?
+
+Tested on Nokia Lumia 2520 (MSM8974) with labwc on freedreno.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/gpu/drm/sysfb/simpledrm.c | 55 ++++++++++++++++++++++++++++++-
+ 1 file changed, 54 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index 21ddf4502..aa5baf065 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -574,8 +574,60 @@ static const u64 simpledrm_primary_plane_format_modifiers[] = {
+ 	DRM_SYSFB_PLANE_FORMAT_MODIFIERS,
+ };
+ 
++/*
++ * Buffer coherency with non-coherent devices (e.g. a render-only GPU behind an
++ * IOMMU rendering into simpledrm dumb buffers via dma-buf, as wlroots does with
++ * WLR_RENDER_DRM_DEVICE). simpledrm reads its buffers with the CPU when it blits
++ * damage to the firmware framebuffer. With the default cached shmem mappings
++ * nothing invalidates stale cache lines after the GPU wrote the pages, so the
++ * blit copies partly stale data (persistent cursor trails on MSM8974/Adreno 330).
++ * Map the buffers write-combined instead, as lima/panfrost do on non-coherent
++ * ARM, and dma-map the pages once so dirty lines left in the cached kernel alias
++ * (page zeroing) are written back before the first access.
++ */
++static bool simpledrm_map_wc = IS_ENABLED(CONFIG_ARM) || IS_ENABLED(CONFIG_ARM64);
++module_param_named(map_wc, simpledrm_map_wc, bool, 0444);
++MODULE_PARM_DESC(map_wc, "Map GEM buffers write-combined (coherent with non-coherent DMA writers)");
++
++static struct drm_gem_object *simpledrm_gem_create_object(struct drm_device *dev, size_t size)
++{
++	struct drm_gem_shmem_object *shmem = kzalloc(sizeof(*shmem), GFP_KERNEL);
++
++	if (!shmem)
++		return ERR_PTR(-ENOMEM);
++	shmem->map_wc = simpledrm_map_wc;
++	return &shmem->base;
++}
++
++static int simpledrm_primary_plane_helper_begin_fb_access(struct drm_plane *plane,
++							  struct drm_plane_state *plane_state)
++{
++	struct drm_framebuffer *fb = plane_state->fb;
++	unsigned int i;
++
++	if (fb && simpledrm_map_wc) {
++		for (i = 0; i < fb->format->num_planes; i++) {
++			struct drm_gem_object *obj = drm_gem_fb_get_obj(fb, i);
++			struct sg_table *sgt;
++
++			if (!obj || drm_gem_is_imported(obj))
++				continue;
++			/* idempotent: maps (and cleans the CPU caches for) the pages once */
++			sgt = drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(obj));
++			if (IS_ERR(sgt))
++				return PTR_ERR(sgt);
++		}
++	}
++	return drm_sysfb_plane_helper_begin_fb_access(plane, plane_state);
++}
++
+ static const struct drm_plane_helper_funcs simpledrm_primary_plane_helper_funcs = {
+-	DRM_SYSFB_PLANE_HELPER_FUNCS,
++	.begin_fb_access = simpledrm_primary_plane_helper_begin_fb_access,
++	.end_fb_access = drm_gem_end_shadow_fb_access,
++	.atomic_check = drm_sysfb_plane_helper_atomic_check,
++	.atomic_update = drm_sysfb_plane_helper_atomic_update,
++	.atomic_disable = drm_sysfb_plane_helper_atomic_disable,
++	.get_scanout_buffer = drm_sysfb_plane_helper_get_scanout_buffer,
+ };
+ 
+ static const struct drm_plane_funcs simpledrm_primary_plane_funcs = {
+@@ -890,6 +942,7 @@ DEFINE_DRM_GEM_FOPS(simpledrm_fops);
+ static struct drm_driver simpledrm_driver = {
+ 	DRM_GEM_SHMEM_DRIVER_OPS,
+ 	DRM_FBDEV_SHMEM_DRIVER_OPS,
++	.gem_create_object	= simpledrm_gem_create_object,
+ 	.name			= DRIVER_NAME,
+ 	.desc			= DRIVER_DESC,
+ 	.major			= DRIVER_MAJOR,
+-- 
+2.54.0 (Apple Git-157)
+

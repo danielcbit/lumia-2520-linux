@@ -1,0 +1,65 @@
+From 8e2c691286ce7acf9827a60ddc69689e8e01fe0a Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Wed, 2 Dec 2026 22:17:53 -0700
+Subject: [PATCH 27/29] [DEVICE-LOCAL] mmc: core: slow down the SDIO probe on
+ the Lumia 2520 WLAN host
+
+On the Lumia 2520 the AR6004 on SDC3 (f9864900.mmc) times out on
+CMD5/CMD52 when probed right after power up. Wait 100 ms after power up
+and 20 ms between the idle/SD/SDIO probe steps on that host only.
+
+Not for upstream: matches a device name. A proper fix would be a DT
+property (or longer mmc-pwrseq delays, if they turn out to be enough).
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/mmc/core/core.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/mmc/core/core.c b/drivers/mmc/core/core.c
+index 29e80e5f9..7f722afd9 100644
+--- a/drivers/mmc/core/core.c
++++ b/drivers/mmc/core/core.c
+@@ -2098,12 +2098,21 @@ EXPORT_SYMBOL(mmc_sw_reset);
+ 
+ static int mmc_rescan_try_freq(struct mmc_host *host, unsigned freq)
+ {
++	/*
++	 * Lumia 2520: the AR6004 on SDC3 (f9864900) needs time after power
++	 * up and between the probe commands, otherwise CMD5/CMD52 time out.
++	 */
++	bool slow_sdio = host->parent &&
++		!strcmp(dev_name(host->parent), "f9864900.mmc");
++
+ 	host->f_init = freq;
+ 
+ 	pr_debug("%s: %s: trying to init card at %u Hz\n",
+ 		mmc_hostname(host), __func__, host->f_init);
+ 
+ 	mmc_power_up(host, host->ocr_avail);
++	if (slow_sdio)
++		msleep(100);
+ 
+ 	/*
+ 	 * Some eMMCs (with VCCQ always on) may not be reset after power up, so
+@@ -2121,6 +2130,8 @@ static int mmc_rescan_try_freq(struct mmc_host *host, unsigned freq)
+ 		sdio_reset(host);
+ 
+ 	mmc_go_idle(host);
++	if (slow_sdio)
++		msleep(20);
+ 
+ 	if (!(host->caps2 & MMC_CAP2_NO_SD)) {
+ 		if (mmc_send_if_cond_pcie(host, host->ocr_avail))
+@@ -2129,6 +2140,8 @@ static int mmc_rescan_try_freq(struct mmc_host *host, unsigned freq)
+ 			return 0;
+ 	}
+ 
++	if (slow_sdio)
++		msleep(20);
+ 	/* Order's important: probe SDIO, then SD, then MMC */
+ 	if (!(host->caps2 & MMC_CAP2_NO_SDIO))
+ 		if (!mmc_attach_sdio(host))
+-- 
+2.54.0 (Apple Git-157)
+

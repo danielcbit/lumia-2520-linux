@@ -1,0 +1,60 @@
+From 1bfce3bf7ab52a85fd0a0b72400e8faf77666eb2 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Wed, 2 Dec 2026 22:17:54 -0700
+Subject: [PATCH 28/29] [DEVICE-LOCAL] wifi: ath6kl: add ht_force module
+ parameter
+
+ath6kl disables HT when the firmware lacks RSN-CAP-OVERRIDE, because the
+4-way handshake may fail. The AR6004 firmware 3.5.0.349 on the Lumia
+2520 lacks it, and some access points (seen with a WPA2/SAE AP) reject
+non-HT clients with ASSOC-REJECT status 1. With HT advertised anyway
+the handshake succeeds on that AP.
+
+Default on for this tree; set ath6kl_core.ht_force=0 to restore the
+upstream behaviour. Not for upstream with this default.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/net/wireless/ath/ath6kl/cfg80211.c | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath6kl/cfg80211.c b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+index e67541832..13f7813ef 100644
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.c
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+@@ -29,6 +29,15 @@
+ #include "hif-ops.h"
+ #include "testmode.h"
+ 
++/*
++ * Firmware without RSN-CAP-OVERRIDE (e.g. AR6004 3.5.0.349) gets HT
++ * disabled because the 4-way handshake may fail with it. Some access
++ * points reject non-HT clients, so allow forcing HT on.
++ */
++static bool ht_force = true;
++module_param(ht_force, bool, 0444);
++MODULE_PARM_DESC(ht_force, "Advertise HT even without RSN-CAP-OVERRIDE firmware support");
++
+ #define RATETAB_ENT(_rate, _rateid, _flags) {   \
+ 	.bitrate    = (_rate),                  \
+ 	.flags      = (_flags),                 \
+@@ -3945,9 +3954,13 @@ int ath6kl_cfg80211_init(struct ath6kl *ar)
+ 	 * the firmware has support to override RSN capability, otherwise
+ 	 * 4-way handshake would fail.
+ 	 */
+-	if (!(ht &&
+-	      test_bit(ATH6KL_FW_CAPABILITY_RSN_CAP_OVERRIDE,
+-		       ar->fw_capabilities))) {
++	if (ht && ht_force &&
++	    !test_bit(ATH6KL_FW_CAPABILITY_RSN_CAP_OVERRIDE, ar->fw_capabilities))
++		ath6kl_info("firmware lacks RSN-CAP-OVERRIDE, advertising HT anyway (ht_force=1)\n");
++
++	if (!(ht && (ht_force ||
++		     test_bit(ATH6KL_FW_CAPABILITY_RSN_CAP_OVERRIDE,
++			      ar->fw_capabilities)))) {
+ 		ath6kl_band_2ghz.ht_cap.cap = 0;
+ 		ath6kl_band_2ghz.ht_cap.ht_supported = false;
+ 		ath6kl_band_5ghz.ht_cap.cap = 0;
+-- 
+2.54.0 (Apple Git-157)
+

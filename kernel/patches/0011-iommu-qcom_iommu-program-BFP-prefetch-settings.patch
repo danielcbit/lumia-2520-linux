@@ -1,0 +1,83 @@
+From 6470797e120fe9888c9a37898a61986b9d62a981 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Sun, 9 Aug 2026 23:15:49 +0300
+Subject: [PATCH 11/29] iommu: qcom_iommu: program BFP (prefetch) settings
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+MSM8974 QSMMU instances require additional programming of the prefetch
+settings in the instance-specific space, with the tables being specific
+to a particular instance (rather than the SoC). Implement support for
+programming BFB tables.
+
+Assisted-by: Claude:claude-fable-5
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Tested-by: Michał Szczepaniak <m.szczepaniak.000@gmail.com> # Motorola
+---
+ drivers/iommu/arm/arm-smmu/qcom_iommu.c | 28 +++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/drivers/iommu/arm/arm-smmu/qcom_iommu.c b/drivers/iommu/arm/arm-smmu/qcom_iommu.c
+index 255fe4d59..191e8a0fc 100644
+--- a/drivers/iommu/arm/arm-smmu/qcom_iommu.c
++++ b/drivers/iommu/arm/arm-smmu/qcom_iommu.c
+@@ -57,6 +57,11 @@ enum qcom_iommu_clk {
+ 
+ struct qcom_iommu_ctx;
+ 
++struct qcom_iommu_bfb_reg {
++	u32			 offset;
++	u32			 value;
++};
++
+ struct qcom_iommu_sid {
+ 	u8			 cbndx;
+ 	u8			 sid;
+@@ -78,6 +83,8 @@ struct qcom_iommu_cfg {
+ 	bool				 halt;
+ 	/* faulting transactions must terminate rather than stall */
+ 	bool				 no_stall;
++	const struct qcom_iommu_bfb_reg	*bfb;
++	unsigned int			 num_bfb;
+ 	const struct qcom_iommu_sid	*sids;	/* one SMR slot per entry */
+ 	unsigned int			 num_sids;
+ };
+@@ -286,6 +293,25 @@ static irqreturn_t qcom_iommu_fault(int irq, void *dev)
+ 	return IRQ_HANDLED;
+ }
+ 
++static void qcom_iommu_bfb_setup(struct qcom_iommu_dev *qcom_iommu)
++{
++	const struct qcom_iommu_cfg *cfg = qcom_iommu->cfg;
++	unsigned int i;
++
++	if (!cfg)
++		return;
++
++	/* The BFB registers sit in the implementation-defined space */
++	for (i = 0; i < cfg->num_bfb; i++) {
++		if (WARN_ON_ONCE(cfg->bfb[i].offset >= SZ_4K))
++			continue;
++
++		writel_relaxed(cfg->bfb[i].value,
++			       qcom_iommu->global_base + QCOM_IOMMU_IMPL_DEF +
++			       cfg->bfb[i].offset);
++	}
++}
++
+ /*
+  * Reset and configure the global register space of an instance the
+  * secure world does not manage: global fault state, TLB, stream
+@@ -1131,6 +1157,8 @@ static int __maybe_unused qcom_iommu_resume(struct device *dev)
+ 			return ret;
+ 	}
+ 
++	qcom_iommu_bfb_setup(qcom_iommu);
++
+ 	if (qcom_iommu->cfg && qcom_iommu->cfg->ctx_restore) {
+ 		/* Restore context banks lost over power collapse */
+ 		for (i = 0; i <= qcom_iommu->max_asid; i++) {
+-- 
+2.54.0 (Apple Git-157)
+

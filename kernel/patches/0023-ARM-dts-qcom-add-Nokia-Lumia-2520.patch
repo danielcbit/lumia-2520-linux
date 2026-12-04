@@ -1,0 +1,281 @@
+From fdd5c7c401a43ddaee49a7b105041264298fe782 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Wed, 2 Dec 2026 22:16:48 -0700
+Subject: [PATCH 23/29] ARM: dts: qcom: add Nokia Lumia 2520
+
+The Nokia Lumia 2520 (RX-113) is a 10.1" Windows RT tablet based on the
+Qualcomm MSM8974 (Snapdragon 800) with PM8841/PM8941, 2 GiB RAM and a
+1920x1080 panel. Linux is chain-loaded from the stock UEFI.
+
+Supported:
+ - UEFI GOP framebuffer (simple-framebuffer)
+ - SMP via the Microsoft Parking Protocol
+ - eMMC, microSD
+ - USB host
+ - AR6004 WLAN over SDIO (PM8941 GPIO33 power enable)
+ - Adreno 330 GPU (render)
+ - Modem (MSS) with firmware extracted from the device
+
+The microSD supply (L21) is made switchable because a card left
+initialized by Windows never leaves the busy state unless powered off.
+The 1 MiB region at 0x07f00000 is not conventional memory in the UEFI
+memory map, and DMA into it fails, so it is reserved.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ arch/arm/boot/dts/qcom/Makefile               |   1 +
+ .../dts/qcom/qcom-msm8974-nokia-rx113.dts     | 230 ++++++++++++++++++
+ 2 files changed, 231 insertions(+)
+ create mode 100644 arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts
+
+diff --git a/arch/arm/boot/dts/qcom/Makefile b/arch/arm/boot/dts/qcom/Makefile
+index 026d5b682..34b83b610 100644
+--- a/arch/arm/boot/dts/qcom/Makefile
++++ b/arch/arm/boot/dts/qcom/Makefile
+@@ -45,6 +45,7 @@ dtb-$(CONFIG_ARCH_QCOM) += \
+ 	qcom-msm8960-samsung-expressatt.dtb \
+ 	qcom-msm8960-sony-huashan.dtb \
+ 	qcom-msm8974-lge-nexus5-hammerhead.dtb \
++	qcom-msm8974-nokia-rx113.dtb \
+ 	qcom-msm8974-samsung-hlte.dtb \
+ 	qcom-msm8974-sony-xperia-rhine-amami.dtb \
+ 	qcom-msm8974-sony-xperia-rhine-honami.dtb \
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts
+new file mode 100644
+index 000000000..f22f71a69
+--- /dev/null
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts
+@@ -0,0 +1,230 @@
++// SPDX-License-Identifier: BSD-3-Clause
++/*
++ * Nokia Lumia 2520 (RX-113, "Sirius")
++ * Snapdragon 800 (MSM8974), PM8841 + PM8941, 2 GiB RAM, 10.1" 1920x1080.
++ *
++ * The device boots Windows RT UEFI; Linux is chain-loaded from it and
++ * the UEFI GOP framebuffer is used for scanout (simple-framebuffer).
++ */
++/dts-v1/;
++
++#include "qcom-msm8974-microsoft-common.dtsi"
++
++/ {
++	model = "Nokia Lumia 2520";
++	compatible = "nokia,rx113", "qcom,msm8974";
++
++	aliases {
++		display0 = &framebuffer0;
++		/*
++		 * Fixed MMC numbering: the SDIO WLAN host can fail its first
++		 * probe before its power sequence runs, which otherwise
++		 * reorders the hosts.
++		 */
++		mmc0 = &sdhc_1;	/* eMMC */
++		mmc1 = &sdhc_3;	/* AR6004 WLAN (SDIO) */
++		mmc2 = &sdhc_2;	/* microSD */
++	};
++
++	chosen {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++		stdout-path = "display0";
++
++		/* UEFI GOP framebuffer, 1920x1080 landscape */
++		framebuffer0: framebuffer@400000 {
++			compatible = "simple-framebuffer";
++			reg = <0x00400000 0x00800000>;
++			width = <1920>;
++			height = <1080>;
++			stride = <(1920 * 4)>;
++			format = "a8r8g8b8";
++			clocks = <&mmcc MDSS_AHB_CLK>,
++				 <&mmcc MDSS_AXI_CLK>,
++				 <&mmcc MDSS_BYTE0_CLK>,
++				 <&mmcc MDSS_MDP_CLK>,
++				 <&mmcc MDSS_PCLK0_CLK>,
++				 <&mmcc MDSS_VSYNC_CLK>;
++			power-domains = <&mmcc MDSS_GDSC>;
++		};
++	};
++
++	/* 2 GiB at 0; the chain-loader does not fill in /memory */
++	memory@0 {
++		device_type = "memory";
++		reg = <0x00000000 0x80000000>;
++	};
++
++	reserved-memory {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		parking_trampoline: parking@5000000 {
++			reg = <0x05000000 0x1000>;
++			no-map;
++		};
++
++		parking_cpu1: parking@5001000 {
++			reg = <0x05001000 0x1000>;
++			no-map;
++		};
++
++		parking_cpu2: parking@5002000 {
++			reg = <0x05002000 0x1000>;
++			no-map;
++		};
++
++		parking_cpu3: parking@5003000 {
++			reg = <0x05003000 0x1000>;
++			no-map;
++		};
++
++		/*
++		 * Not conventional memory in the UEFI memory map. DMA into
++		 * this range fails (SDHCI ADMA errors), so keep it away from
++		 * the page allocator.
++		 */
++		uefi_reserved: reserved@7f00000 {
++			reg = <0x07f00000 0x100000>;
++			no-map;
++		};
++	};
++
++	/*
++	 * PM8941 GPIO33 (DV1) is the active-high WLAN/BT power enable.
++	 * mmc-pwrseq-simple drives reset-gpios (active low) low before and
++	 * high after powering the card.
++	 */
++	wlan_pwrseq: mmc-pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		reset-gpios = <&pm8941_gpios 32 GPIO_ACTIVE_LOW>;
++		post-power-on-delay-ms = <500>;
++	};
++};
++
++&gpu {
++	status = "okay";
++};
++
++&mdp_iommu {
++	/* Secure (TZ-managed); display still uses simple-framebuffer */
++	status = "disabled";
++};
++
++&venus_iommu {
++	status = "disabled";
++};
++
++/* WLAN I/O rail; Windows votes 150 mA while WLAN is active */
++&pm8941_l10 {
++	regulator-min-microvolt = <1800000>;
++	regulator-max-microvolt = <1800000>;
++	regulator-system-load = <150000>;
++	regulator-allow-set-load;
++};
++
++/* WLAN card supply; Windows votes 600 mA while WLAN is active */
++&pm8941_l19 {
++	regulator-system-load = <600000>;
++	regulator-allow-set-load;
++};
++
++/*
++ * microSD vmmc. It must be switchable so that the MMC core can
++ * power-cycle a card left initialized by Windows.
++ */
++&pm8941_l21 {
++	/delete-property/ regulator-always-on;
++	/delete-property/ regulator-boot-on;
++	regulator-min-microvolt = <2950000>;
++	regulator-max-microvolt = <2950000>;
++	regulator-system-load = <800000>;
++	regulator-allow-set-load;
++};
++
++&remoteproc_mss {
++	mss-supply = <&pm8841_s3>;
++	mx-supply = <&pm8841_s1>;
++	pll-supply = <&pm8941_l12>;
++	firmware-name = "qcom/msm8974/nokia/rx113/mba.b00",
++			"qcom/msm8974/nokia/rx113/modem.mdt";
++
++	status = "okay";
++};
++
++/* microSD slot */
++&sdhc_2 {
++	vmmc-supply = <&pm8941_l21>;
++	vqmmc-supply = <&pm8941_l13>;
++	bus-width = <4>;
++	max-frequency = <25000000>;
++	no-1-8-v;
++	broken-cd;
++	disable-wp;
++
++	pinctrl-0 = <&sd_default_state>;
++	pinctrl-names = "default";
++
++	status = "okay";
++};
++
++/* Qualcomm Atheros AR6004 WLAN (SDIO 0271:0402) */
++&sdhc_3 {
++	vmmc-supply = <&pm8941_l19>;
++	vqmmc-supply = <&pm8941_l10>;
++	mmc-pwrseq = <&wlan_pwrseq>;
++	bus-width = <4>;
++	max-frequency = <50000000>;
++	non-removable;
++
++	pinctrl-0 = <&wlan_sdc3_default_state &wlan_irq_default_state>;
++	pinctrl-names = "default";
++
++	status = "okay";
++};
++
++&tlmm {
++	sd_default_state: sd-default-state {
++		clk-pins {
++			pins = "sdc2_clk";
++			drive-strength = <16>;
++			bias-disable;
++		};
++
++		cmd-data-pins {
++			pins = "sdc2_cmd", "sdc2_data";
++			drive-strength = <10>;
++			bias-pull-up;
++		};
++	};
++
++	wlan_irq_default_state: wlan-irq-default-state {
++		pins = "gpio132";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	wlan_sdc3_default_state: wlan-sdc3-default-state {
++		clk-pins {
++			pins = "gpio40";
++			function = "sdc3";
++			drive-strength = <8>;
++			bias-disable;
++		};
++
++		cmd-data-pins {
++			pins = "gpio35", "gpio36", "gpio37", "gpio38", "gpio39";
++			function = "sdc3";
++			drive-strength = <8>;
++			bias-pull-up;
++		};
++	};
++};
++
++/* The tablet is used as USB host (keyboard, mouse, hubs) */
++&usb {
++	dr_mode = "host";
++};
+-- 
+2.54.0 (Apple Git-157)
+

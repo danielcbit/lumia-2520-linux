@@ -5,7 +5,8 @@
 #
 #   ./build.sh firmware SRC   collect firmware into firmware/out (see firmware/README.md)
 #   ./build.sh initramfs      rescue initramfs root   -> out/initramfs/
-#   ./build.sh all            initramfs
+#   ./build.sh kernel         zImage, DTB, modules    -> out/
+#   ./build.sh all            initramfs kernel
 #
 # Environment: AUTHORIZED_KEYS=<file> enables key-only SSH in the rescue
 # system and for root on the SD system. JOBS=<n> limits parallelism.
@@ -31,7 +32,8 @@ step() {
 	case "$1" in
 	firmware)  shift; firmware/fetch-firmware.sh "$@" ;;
 	initramfs) builder bash /src/initramfs/build.sh ;;
-	all)       for s in initramfs; do step "$s"; done ;;
+	kernel)    builder bash /src/kernel/build.sh ;;
+	all)       for s in initramfs kernel; do step "$s"; done ;;
 	*)         awk 'NR>1 && !/^#/{exit} NR>1{sub(/^# ?/,""); print}' "$0"; exit 1 ;;
 	esac
 }

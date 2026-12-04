@@ -1,0 +1,84 @@
+From 8b0f8553a797c0537dfbbfbcd50aebea0504dfa2 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Wed, 2 Dec 2026 22:18:21 -0700
+Subject: [PATCH 29/29] [DEVICE-LOCAL] wifi: ath6kl: add force_recovery module
+ parameter
+
+The AR6004 firmware on the Lumia 2520 sometimes wedges (every scan
+fails with EBUSY / "scan aborted", typically after modem activity).
+Bouncing the interface or restarting the supplicant does not help, and
+unbinding the SDIO function hangs RTNL. The driver's own firmware
+recovery path does recover it.
+
+Add a write-only module parameter that triggers that recovery, and keep
+the recovery work initialized even when recovery_enable is off. Used by
+the rx113-nm-wifi-kick watchdog:
+
+  echo 1 > /sys/module/ath6kl_core/parameters/force_recovery
+
+Not for upstream: supports a single device. Upstream would want this
+in debugfs per device.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/net/wireless/ath/ath6kl/core.c | 29 +++++++++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/ath/ath6kl/core.c b/drivers/net/wireless/ath/ath6kl/core.c
+index 648110cd3..caa6d4ec9 100644
+--- a/drivers/net/wireless/ath/ath6kl/core.c
++++ b/drivers/net/wireless/ath/ath6kl/core.c
+@@ -50,6 +50,28 @@ MODULE_PARM_DESC(recovery_enable, "Enable recovery from firmware error");
+ MODULE_PARM_DESC(heart_beat_poll,
+ 		 "Enable fw error detection periodic polling in msecs - Also set recovery_enable for this to be effective");
+ 
++/* Manual firmware restart for a wedged firmware (one device only) */
++static struct ath6kl *recovery_ar;
++
++static int force_recovery_set(const char *val, const struct kernel_param *kp)
++{
++	struct ath6kl *ar = READ_ONCE(recovery_ar);
++
++	if (!ar || ar->state != ATH6KL_STATE_ON)
++		return -ENODEV;
++
++	ath6kl_info("manual firmware recovery requested\n");
++	ar->fw_recovery.enable = true;
++	ath6kl_recovery_err_notify(ar, ATH6KL_FW_ASSERT);
++	return 0;
++}
++
++static const struct kernel_param_ops force_recovery_ops = {
++	.set = force_recovery_set,
++};
++module_param_cb(force_recovery, &force_recovery_ops, NULL, 0200);
++MODULE_PARM_DESC(force_recovery, "Write 1 to restart the WLAN firmware");
++
+ 
+ void ath6kl_core_tx_complete(struct ath6kl *ar, struct sk_buff *skb)
+ {
+@@ -232,8 +254,12 @@ int ath6kl_core_init(struct ath6kl *ar, enum ath6kl_htc_type htc_type)
+ 		   __func__, wdev->netdev->name, wdev->netdev, ar);
+ 
+ 	ar->fw_recovery.enable = !!recovery_enable;
+-	if (!ar->fw_recovery.enable)
++	WRITE_ONCE(recovery_ar, ar);
++	if (!ar->fw_recovery.enable) {
++		/* keep the recovery work usable for force_recovery */
++		ath6kl_recovery_init(ar);
+ 		return ret;
++	}
+ 
+ 	if (heart_beat_poll &&
+ 	    test_bit(ATH6KL_FW_CAPABILITY_HEART_BEAT_POLL,
+@@ -329,6 +355,7 @@ EXPORT_SYMBOL(ath6kl_core_create);
+ 
+ void ath6kl_core_cleanup(struct ath6kl *ar)
+ {
++	WRITE_ONCE(recovery_ar, NULL);
+ 	ath6kl_hif_power_off(ar);
+ 
+ 	ath6kl_recovery_cleanup(ar);
+-- 
+2.54.0 (Apple Git-157)
+

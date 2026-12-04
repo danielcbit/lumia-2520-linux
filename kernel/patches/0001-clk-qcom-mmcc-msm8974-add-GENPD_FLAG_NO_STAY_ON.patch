@@ -1,0 +1,35 @@
+From 6f23bef00ca53c7e1201a0ef8a7f84e126eb218c Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Sun, 9 Aug 2026 21:58:37 +0300
+Subject: [PATCH 01/29] clk: qcom: mmcc-msm8974: add GENPD_FLAG_NO_STAY_ON
+
+Commit 13a4b7fb6260 ("pmdomain: core: Leave powered-on genpds on until
+late_initcall_sync") kept power-domains on longer during boot which is
+causing DSI clock to get stuck and fail to acquire its configuration on
+DSI bringup. While this is being investigated, add the flag
+GENPD_FLAG_NO_STAY_ON for MDSS GDSC on MSM8974 to restore the previous
+behaviour to fix this.
+
+Fixes: 13a4b7fb6260 ("pmdomain: core: Leave powered-on genpds on until late_initcall_sync")
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+---
+ drivers/clk/qcom/mmcc-msm8974.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/clk/qcom/mmcc-msm8974.c b/drivers/clk/qcom/mmcc-msm8974.c
+index f2e802cf6..b04885864 100644
+--- a/drivers/clk/qcom/mmcc-msm8974.c
++++ b/drivers/clk/qcom/mmcc-msm8974.c
+@@ -2367,6 +2367,7 @@ static struct gdsc mdss_gdsc = {
+ 	.cxc_count = 2,
+ 	.pd = {
+ 		.name = "mdss",
++		.flags = GENPD_FLAG_NO_STAY_ON,
+ 	},
+ 	.pwrsts = PWRSTS_OFF_ON,
+ };
+
+base-commit: c75c928bb4af01748aa107d9fb254e7ac79c49a9
+-- 
+2.54.0 (Apple Git-157)
+

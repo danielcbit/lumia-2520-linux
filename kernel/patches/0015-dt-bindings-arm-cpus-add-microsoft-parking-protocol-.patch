@@ -1,0 +1,54 @@
+From 8f25f92783f06d50ad27ba71f10ae592f414f753 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Thu, 3 Dec 2026 08:01:21 -0700
+Subject: [PATCH 15/29] dt-bindings: arm: cpus: add microsoft,parking-protocol
+ enable-method
+
+Windows-on-Arm firmware (e.g. the UEFI on MSM8974 Lumia devices) leaves
+the secondary CPUs spinning in the ACPI Multiprocessor Parking Protocol.
+Each CPU polls a 4 KiB mailbox and jumps to the address written into it
+once its CPU ID matches.
+
+Document the "microsoft,parking-protocol" enable-method, which uses
+cpu-release-addr as the physical address of the mailbox, and require
+cpu-release-addr for it, like spin-table.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ Documentation/devicetree/bindings/arm/cpus.yaml | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/arm/cpus.yaml b/Documentation/devicetree/bindings/arm/cpus.yaml
+index 5be89c584..b98b41ce0 100644
+--- a/Documentation/devicetree/bindings/arm/cpus.yaml
++++ b/Documentation/devicetree/bindings/arm/cpus.yaml
+@@ -269,6 +269,7 @@ properties:
+           - marvell,mmp3-smp
+           - mediatek,mt6589-smp
+           - mediatek,mt81xx-tz-smp
++          - microsoft,parking-protocol
+           - qcom,gcc-msm8660
+           - qcom,kpss-acc-v1
+           - qcom,kpss-acc-v2
+@@ -293,6 +294,10 @@ properties:
+       The DT specification defines this as 64-bit always, but some 32-bit Arm
+       systems have used a 32-bit value which must be supported.
+ 
++      For the "microsoft,parking-protocol" enable-method this is the physical
++      address of the CPU's 4 KiB mailbox, as listed in the firmware's ACPI
++      MADT (Multiprocessor Parking Protocol, version 1).
++
+   cpu-idle-states:
+     $ref: /schemas/types.yaml#/definitions/phandle-array
+     items:
+@@ -475,6 +480,7 @@ allOf:
+       properties:
+         enable-method:
+           enum:
++            - microsoft,parking-protocol
+             - spin-table
+             - renesas,r9a06g032-smp
+       required:
+-- 
+2.54.0 (Apple Git-157)
+

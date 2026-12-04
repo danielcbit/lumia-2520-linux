@@ -1,0 +1,28 @@
+From 35b26d210b3decdb4cde46bde1d6fda2c708971d Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Wed, 2 Dec 2026 22:16:48 -0700
+Subject: [PATCH 21/29] dt-bindings: arm: qcom: Document Nokia Lumia 2520
+
+Add the compatible for the Nokia Lumia 2520 (RX-113) tablet, based on the
+Qualcomm MSM8974 SoC.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ Documentation/devicetree/bindings/arm/qcom.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Documentation/devicetree/bindings/arm/qcom.yaml b/Documentation/devicetree/bindings/arm/qcom.yaml
+index ff8a35df7..4204e9eb7 100644
+--- a/Documentation/devicetree/bindings/arm/qcom.yaml
++++ b/Documentation/devicetree/bindings/arm/qcom.yaml
+@@ -320,6 +320,7 @@ properties:
+       - items:
+           - enum:
+               - lge,hammerhead
++              - nokia,rx113
+               - samsung,hlte
+               - sony,xperia-amami
+               - sony,xperia-honami
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,160 @@
+From faa001c7a83c25976295efa31d3b4eeac4c5f464 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Wed, 2 Dec 2026 22:14:53 -0700
+Subject: [PATCH 19/29] net: wwan: qcom_bam_dmux: resynchronize power control
+ after a modem restart
+
+The modem's SMSM power-control (pc) bit is not cleared when the modem is
+stopped or crashes. When the restarted modem raises it again, there is
+no edge, so the edge-tracked pc_state no longer matches the line, the
+new modem is never acked, never sends its channel OPEN commands, and no
+network interfaces appear. Runtime resume can also hang waiting for a
+pc-ack from the dead modem.
+
+ - On QCOM_SSR_BEFORE_POWERUP, power off the link and return pc_state
+   and the pc-ack bit to the fresh-boot state.
+ - On QCOM_SSR_BEFORE_SHUTDOWN, complete pc_ack_completion so runtime
+   resume does not wait on a modem that will never answer.
+ - In the pc interrupt, follow the line level reported by the irqchip
+   instead of blindly toggling pc_state.
+ - On QCOM_SSR_AFTER_POWERUP, schedule a delayed resync that acks a pc
+   bit the new modem has already raised. Acking immediately after
+   powerup is too early for the MSM8974 modem firmware (no OPENs
+   follow), hence the delay (resync_delay_ms, default 3000).
+
+With this, a modem restart within the same boot brings the data
+channels back (10 channels opened, ModemManager finds the modem and a
+data call gets an address).
+
+RFC: the delay is empirical; a better trigger may exist.
+
+Tested on Nokia Lumia 2520 (MSM8974, RX-113).
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/net/wwan/qcom_bam_dmux.c | 59 +++++++++++++++++++++++++++++++-
+ 1 file changed, 58 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wwan/qcom_bam_dmux.c b/drivers/net/wwan/qcom_bam_dmux.c
+index e6be9eb46..1c77fc991 100644
+--- a/drivers/net/wwan/qcom_bam_dmux.c
++++ b/drivers/net/wwan/qcom_bam_dmux.c
+@@ -77,6 +77,7 @@ struct bam_dmux {
+ 	u32 pc_mask, pc_ack_mask;
+ 	wait_queue_head_t pc_wait;
+ 	struct completion pc_ack_completion;
++	struct delayed_work resync_work;
+ 	struct mutex pc_lock; /* Serializes the pc handler and modem shutdown */
+ 
+ 	struct notifier_block ssr_nb;
+@@ -700,12 +701,20 @@ static void bam_dmux_power_off(struct bam_dmux *dmux)
+ 	bam_dmux_free_skbs(dmux->rx_skbs, DMA_FROM_DEVICE);
+ }
+ 
++static unsigned int resync_delay_ms = 3000;
++module_param(resync_delay_ms, uint, 0644);
++MODULE_PARM_DESC(resync_delay_ms, "Delay (ms) before acking a power-control bit that is already high after a modem restart");
++
+ static irqreturn_t bam_dmux_pc_irq(int irq, void *data)
+ {
+ 	struct bam_dmux *dmux = data;
+ 	bool new_state = !dmux->pc_state;
++	bool level = new_state;
+ 
+-	dev_dbg(dmux->dev, "pc: %u\n", new_state);
++	/* Follow the real level (edge bookkeeping can go stale over SSR) */
++	if (!irq_get_irqchip_state(irq, IRQCHIP_STATE_LINE_LEVEL, &level))
++		new_state = level;
++	cancel_delayed_work(&dmux->resync_work);
+ 
+ 	mutex_lock(&dmux->pc_lock);
+ 	if (new_state) {
+@@ -752,6 +761,26 @@ static void bam_dmux_tx_drop_all(struct bam_dmux *dmux)
+ 	}
+ }
+ 
++static void bam_dmux_resync_work(struct work_struct *work)
++{
++	struct bam_dmux *dmux = container_of(to_delayed_work(work), struct bam_dmux,
++					     resync_work);
++	bool level = false;
++
++	irq_get_irqchip_state(dmux->pc_irq, IRQCHIP_STATE_LINE_LEVEL, &level);
++	mutex_lock(&dmux->pc_lock);
++	if (level && !dmux->pc_state) {
++		/* Modem raised pc again without an edge we could see */
++		if (bam_dmux_power_on(dmux))
++			bam_dmux_pc_ack(dmux);
++		else
++			bam_dmux_power_off(dmux);
++		dmux->pc_state = true;
++	}
++	mutex_unlock(&dmux->pc_lock);
++	wake_up_all(&dmux->pc_wait);
++}
++
+ /*
+  * The modem does not send CLOSE commands when it is stopped or crashes, and
+  * a restarted modem opens its channels again. Forget the remote state before
+@@ -770,9 +799,33 @@ static int bam_dmux_ssr_notify(struct notifier_block *nb, unsigned long action,
+ 	struct net_device *netdev;
+ 	int ch;
+ 
++	if (action == QCOM_SSR_BEFORE_POWERUP) {
++		/*
++		 * The modem's SMSM power-control bit is not cleared when it
++		 * stops or crashes. A restarted modem raising it again produces no
++		 * edge, so the edge-tracked pc_state goes stale and nobody acks the
++		 * new modem. Start every modem boot from the fresh-boot state.
++		 */
++		mutex_lock(&dmux->pc_lock);
++		bam_dmux_power_off(dmux);
++		dmux->pc_state = false;
++		dmux->pc_ack_state = false;
++		qcom_smem_state_update_bits(dmux->pc_ack, dmux->pc_ack_mask, 0);
++		complete_all(&dmux->pc_ack_completion);
++		mutex_unlock(&dmux->pc_lock);
++		return NOTIFY_DONE;
++	}
++
++	if (action == QCOM_SSR_AFTER_POWERUP) {
++		schedule_delayed_work(&dmux->resync_work,
++				      msecs_to_jiffies(resync_delay_ms));
++		return NOTIFY_DONE;
++	}
++
+ 	if (action != QCOM_SSR_BEFORE_SHUTDOWN)
+ 		return NOTIFY_DONE;
+ 
++	cancel_delayed_work_sync(&dmux->resync_work);
+ 	/* Takes rtnl_lock itself */
+ 	cancel_work_sync(&dmux->register_netdev_work);
+ 
+@@ -788,6 +841,8 @@ static int bam_dmux_ssr_notify(struct notifier_block *nb, unsigned long action,
+ 		BAM_DMUX_NUM_CH, dmux->remote_channels);
+ 	bam_dmux_power_off(dmux);
+ 	bam_dmux_tx_drop_all(dmux);
++	/* A dead modem never acks: do not leave runtime resume waiting on it */
++	complete_all(&dmux->pc_ack_completion);
+ 
+ 	for_each_set_bit(ch, dmux->remote_channels, BAM_DMUX_NUM_CH) {
+ 		__clear_bit(ch, dmux->remote_channels);
+@@ -911,6 +966,7 @@ static int bam_dmux_probe(struct platform_device *pdev)
+ 	spin_lock_init(&dmux->tx_lock);
+ 	INIT_WORK(&dmux->tx_wakeup_work, bam_dmux_tx_wakeup_work);
+ 	INIT_WORK(&dmux->register_netdev_work, bam_dmux_register_netdev_work);
++	INIT_DELAYED_WORK(&dmux->resync_work, bam_dmux_resync_work);
+ 
+ 	for (i = 0; i < BAM_DMUX_NUM_SKB; i++) {
+ 		dmux->rx_skbs[i].dmux = dmux;
+@@ -994,6 +1050,7 @@ static void bam_dmux_remove(struct platform_device *pdev)
+ 
+ 	/* Make sure everything is cleaned up before we return */
+ 	disable_irq(dmux->pc_irq);
++	cancel_delayed_work_sync(&dmux->resync_work);
+ 	bam_dmux_power_off(dmux);
+ 	bam_dmux_free_skbs(dmux->tx_skbs, DMA_TO_DEVICE);
+ }
+-- 
+2.54.0 (Apple Git-157)
+
