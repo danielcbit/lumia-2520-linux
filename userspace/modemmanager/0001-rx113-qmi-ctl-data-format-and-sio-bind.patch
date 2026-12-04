@@ -1,0 +1,101 @@
+From: Daniel Bittencourt <daniel@danielcb.it>
+Subject: port-qmi: opt-in CTL data format, SIO data-port bind and direct open
+
+The MSM8974 modem in the Nokia Lumia 2520 (RX-113) runs Windows firmware
+that is reached over SMD (rpmsg-wwan-ctrl QMI port) and BAM-DMUX (data):
+
+ - WDA Set Data Format either leaves RX dead (802-3) or crashes the modem
+   (raw-ip). The link layer must be set with QMI CTL Set Data Format by a
+   long-lived opener instead.
+ - Calls pass no data unless WDS Bind Data Port binds SIO 0x0E04
+   (a2-mux-rmnet0), which the Windows QBI driver does as well.
+ - The port has to be opened directly (no qmi-proxy) and CTL-synced, the
+   only open sequence under which the A2 keeps raw-ip.
+
+All three are opt-in through udev properties on the net/QMI ports:
+ID_MM_QMI_CTL_DATA_FORMAT=1, ID_MM_QMI_SIO_PORT=<hex>, ID_MM_QMI_DIRECT_OPEN=1.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+--- a/src/mm-port-qmi.c
++++ b/src/mm-port-qmi.c
+@@ -74,6 +74,8 @@
+     MMPortQmiKernelDataMode kernel_data_modes;
+     /* wda settings */
+     gboolean                      wda_unsupported;
++    /* RX113: udev-configured SIO data port and CTL-only data format */
++    QmiSioPort                    sio_port;
+     QmiWdaLinkLayerProtocol       llp;
+     QmiWdaDataAggregationProtocol dap;
+     guint                         max_multiplexed_links;
+@@ -187,7 +189,7 @@
+ {
+     out_endpoint->type = self->priv->endpoint_type;
+     out_endpoint->interface_number = self->priv->endpoint_interface_number;
+-    out_endpoint->sio_port = QMI_SIO_PORT_NONE;
++    out_endpoint->sio_port = self->priv->sio_port;
+ }
+ 
+ /*****************************************************************************/
+@@ -2478,6 +2480,20 @@
+     port_open_step (task);
+ }
+ 
++/*****************************************************************************/
++/* RX113 patch: ID_MM_QMI_DIRECT_OPEN on the QMI control port makes MM own the
++ * port directly (no qmi-proxy) and CTL-Sync it on the data-format open, which
++ * matches the only open sequence under which the MSM8974 A2 keeps raw-ip. */
++
++static gboolean
++port_qmi_direct_open (MMPortQmi *self)
++{
++    MMKernelDevice *kdev;
++
++    kdev = mm_port_peek_kernel_device (MM_PORT (self));
++    return (kdev && mm_kernel_device_get_global_property_as_boolean (kdev, "ID_MM_QMI_DIRECT_OPEN"));
++}
++
+ static void
+ port_open_step (GTask *task)
+ {
+@@ -2554,6 +2570,8 @@
+ 
+             /* Now open the QMI device without any data format CTL flag */
+             open_flags = (QMI_DEVICE_OPEN_FLAGS_VERSION_INFO | QMI_DEVICE_OPEN_FLAGS_PROXY);
++            if (port_qmi_direct_open (self))
++                open_flags &= ~QMI_DEVICE_OPEN_FLAGS_PROXY;
+             open_flags_str = qmi_device_open_flags_build_string_from_mask (open_flags);
+             mm_obj_dbg (self, "Opening device with flags: %s...", open_flags_str);
+             qmi_device_open (ctx->device,
+@@ -2624,6 +2642,11 @@
+             return;
+         }
+ 
++        if (port_qmi_direct_open (self)) {
++            open_flags &= ~QMI_DEVICE_OPEN_FLAGS_PROXY;
++            open_flags |= QMI_DEVICE_OPEN_FLAGS_SYNC;
++        }
++
+         open_flags_str = qmi_device_open_flags_build_string_from_mask (open_flags);
+         mm_obj_dbg (self, "Reopening device with flags: %s...", open_flags_str);
+ 
+@@ -2722,6 +2745,19 @@
+ 
+     g_assert (!self->priv->net_preallocated_links_requested);
+     self->priv->net_preallocated_links_requested = mm_kernel_device_get_global_property_as_int (first_net_dev, "ID_MM_QMI_PREALLOCATED_LINKS");
++
++    /* RX113 patch: some SoC modems (MSM8974 bam-dmux) only pass data when the
++     * link layer is set with CTL Set Data Format by a long-lived opener, and
++     * need an explicit WDS Bind Data Port to an SIO port (e.g. 0x0E04,
++     * a2-mux-rmnet0). Both are opt-in via udev on the net port. */
++    if (mm_kernel_device_get_global_property_as_boolean (first_net_dev, "ID_MM_QMI_CTL_DATA_FORMAT")) {
++        mm_obj_info (self, "data format will be set via CTL only (ID_MM_QMI_CTL_DATA_FORMAT)");
++        self->priv->wda_unsupported = TRUE;
++    }
++    if (mm_kernel_device_has_global_property (first_net_dev, "ID_MM_QMI_SIO_PORT")) {
++        self->priv->sio_port = (QmiSioPort) mm_kernel_device_get_global_property_as_int_hex (first_net_dev, "ID_MM_QMI_SIO_PORT");
++        mm_obj_info (self, "data port bind: SIO 0x%04x (ID_MM_QMI_SIO_PORT)", self->priv->sio_port);
++    }
+ 
+     initialize_endpoint_info (self);
+ }
