@@ -8,7 +8,8 @@
 #   ./build.sh kernel         zImage, DTB, modules    -> out/
 #   ./build.sh grub           GRUB arm-efi loader     -> out/boot.efi
 #   ./build.sh shim           Windows boot shim       -> out/bootproof-unsigned.efi
-#   ./build.sh all            initramfs kernel grub shim
+#   ./build.sh esp            files to copy to the tablet -> out/esp/
+#   ./build.sh all            initramfs kernel grub shim esp
 #
 # Environment: AUTHORIZED_KEYS=<file> enables key-only SSH in the rescue
 # system and for root on the SD system. JOBS=<n> limits parallelism.
@@ -30,6 +31,18 @@ builder() {
 	docker run --rm -v "$REPO:/src" -v lumia-2520-work:/src/work ${keys[@]+"${keys[@]}"} -e JOBS="${JOBS:-}" "$IMG" "$@"
 }
 
+esp() {
+	local f
+	for f in bootproof.efi boot.efi zImage rx113.dtb; do
+		[ -f "out/$f" ] || { echo "missing out/$f (bootproof.efi needs boot/make-test-cert.sh + ./build.sh shim)" >&2; exit 1; }
+	done
+	rm -rf out/esp && mkdir -p out/esp
+	cp out/bootproof.efi out/boot.efi out/zImage out/rx113.dtb boot/windows/*.ps1 out/esp/
+	( cd out/esp && python3 -c 'import hashlib,sys
+for f in sys.argv[1:]: print(hashlib.sha256(open(f,"rb").read()).hexdigest()+"  "+f)' bootproof.efi boot.efi zImage rx113.dtb > SHA256SUMS )
+	echo "copy out/esp/ to the tablet and run install-linux.ps1 (docs/INSTALL.md)"; cat out/esp/SHA256SUMS
+}
+
 step() {
 	case "$1" in
 	firmware)  shift; firmware/fetch-firmware.sh "$@" ;;
@@ -37,7 +50,8 @@ step() {
 	kernel)    builder bash /src/kernel/build.sh ;;
 	grub)      builder bash /src/boot/grub/build.sh ;;
 	shim)      builder bash /src/boot/shim/build.sh ;;
-	all)       for s in initramfs kernel grub shim; do step "$s"; done ;;
+	esp)       esp ;;
+	all)       for s in initramfs kernel grub shim esp; do step "$s"; done ;;
 	*)         awk 'NR>1 && !/^#/{exit} NR>1{sub(/^# ?/,""); print}' "$0"; exit 1 ;;
 	esac
 }
