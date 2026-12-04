@@ -29,13 +29,21 @@ collect() {
 
 # _SYSTEMD_UNIT= (not -u) so only messages from processes inside the unit count,
 # not systemd's own "Started ..." lines about it.
-last=0
-journalctl "_SYSTEMD_UNIT=$WATCH_UNIT" -f -n0 -o cat | while IFS= read -r line; do
-    case "$line" in
+# One restart per labwc process, keyed on the _PID that logged the reset: a reset
+# logs several lines, but a reset reported by a newer labwc is a new event.
+# (A 30 s time debounce here skipped a second hang 15 s after a restart and left
+# labwc running with a dead renderer: cursor trails and stale windows.)
+handled=
+# --since now, not -n0: with -n0 journalctl drops the first new record when the unit
+# has no earlier entries (seen on the tablet, systemd 257).
+journalctl "_SYSTEMD_UNIT=$WATCH_UNIT" -f --since now -o json --output-fields=_PID,MESSAGE |
+while IFS= read -r rec; do
+    case "$rec" in
         *"GPU reset"*)
-            now=$(cut -d. -f1 /proc/uptime)
-            [ $((now - last)) -lt 30 ] && continue
-            last=$now
+            pid=$(printf '%s' "$rec" | sed -n 's/.*"_PID":"\([0-9]*\)".*/\1/p')
+            line=$(printf '%s' "$rec" | sed -n 's/.*"MESSAGE":"\([^"]*\)".*/\1/p')
+            [ -n "$pid" ] && [ "$pid" = "$handled" ] && continue
+            handled=$pid
             d=$(collect "$line")
             logger -t lumia-gpu-watchdog "GPU reset seen ($line); evidence in $d; restarting $RESTART_UNIT"
             sleep 2
