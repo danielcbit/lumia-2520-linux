@@ -3,7 +3,7 @@
 # for the root filesystem: Docker Desktop has it, on Linux install
 # qemu-user-static / binfmt).
 #
-# Steps are added as the components land.
+#   ./build.sh firmware SRC   collect firmware into firmware/out (see firmware/README.md)
 #
 # Environment: AUTHORIZED_KEYS=<file> enables key-only SSH in the rescue
 # system and for root on the SD system. JOBS=<n> limits parallelism.
@@ -27,6 +27,7 @@ builder() {
 
 step() {
 	case "$1" in
+	firmware)  shift; firmware/fetch-firmware.sh "$@" ;;
 	*)         awk 'NR>1 && !/^#/{exit} NR>1{sub(/^# ?/,""); print}' "$0"; exit 1 ;;
 	esac
 }
