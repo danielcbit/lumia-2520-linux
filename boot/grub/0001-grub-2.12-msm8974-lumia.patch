@@ -1,0 +1,261 @@
+GRUB 2.12 for the Nokia Lumia 2520 (MSM8974, 32-bit ARM UEFI, Windows RT)
+
+Not intended for upstream GRUB. Three changes:
+
+1. compiler-rt: build __clzsi2/__clzdi2 for 32-bit ARM too (arm-none-eabi
+   libgcc is not linked into GRUB modules).
+2. kern/efi/sb.c: report Secure Boot as disabled. The firmware's Secure Boot
+   stays on (the Golden Key debug policy only unlocks bootmgr test signing),
+   and GRUB would otherwise enter lockdown and refuse `linux`/`devicetree`.
+   Image trust is the job of the boot shim that loads this GRUB.
+3. loader/efi/linux.c: boot a raw ARM zImage instead of an EFI-stub kernel.
+   The firmware's LoadImage rejects any image not signed by its db
+   (EFI_SECURITY_VIOLATION), so the zImage is copied to a reserved low arena
+   and entered directly after ExitBootServices, with caches cleaned and the
+   MMU off (r0=0, r1=~0, r2=DTB), per the ARM Linux boot protocol. The DTB
+   gets /chosen/bootargs and linux,usable-memory-range.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+diff --git a/grub-core/kern/compiler-rt.c b/grub-core/kern/compiler-rt.c
+--- a/grub-core/kern/compiler-rt.c	2022-10-27 07:13:21
++++ b/grub-core/kern/compiler-rt.c	2026-11-27 02:26:43
+@@ -410,7 +410,7 @@
+ 
+ #endif
+ 
+-#if defined(__mips__) || defined(__riscv) || defined(__sparc__)
++#if defined(__mips__) || defined(__riscv) || defined(__sparc__) || defined(__arm__)
+ /* Based on libgcc from gcc suite. */
+ int
+ __clzsi2 (grub_uint32_t val)
+@@ -438,7 +438,7 @@
+ }
+ #endif
+ 
+-#if defined(__mips__) || defined(__riscv) || defined(__sparc__)
++#if defined(__mips__) || defined(__riscv) || defined(__sparc__) || defined(__arm__)
+ int
+ __clzdi2 (grub_uint64_t val)
+ {
+diff --git a/grub-core/kern/efi/sb.c b/grub-core/kern/efi/sb.c
+--- a/grub-core/kern/efi/sb.c	2023-12-05 06:28:30
++++ b/grub-core/kern/efi/sb.c	2026-11-27 16:40:10
+@@ -43,6 +43,9 @@
+ grub_uint8_t
+ grub_efi_get_secureboot (void)
+ {
++  /* Lumia 2520 bring-up: firmware image trust is handled by the boot
++   * shim manual loader; do not let GRUB re-enable lockdown here. */
++  return GRUB_EFI_SECUREBOOT_MODE_DISABLED;
+   static grub_guid_t efi_variable_guid = GRUB_EFI_GLOBAL_VARIABLE_GUID;
+   grub_efi_status_t status;
+   grub_efi_uint32_t attr = 0;
+diff --git a/grub-core/loader/efi/linux.c b/grub-core/loader/efi/linux.c
+--- a/grub-core/loader/efi/linux.c	2023-10-03 05:21:48
++++ b/grub-core/loader/efi/linux.c	2026-11-27 19:56:45
+@@ -33,6 +33,8 @@
+ #include <grub/i18n.h>
+ #include <grub/lib/cmdline.h>
+ #include <grub/verify.h>
++#include <grub/cache.h>
++#include <grub/arm/system.h>
+ 
+ GRUB_MOD_LICENSE ("GPLv3+");
+ 
+@@ -182,69 +184,121 @@
+ }
+ #endif
+ 
+-grub_err_t
+-grub_arch_efi_linux_boot_image (grub_addr_t addr, grub_size_t size, char *args)
+-{
+-  grub_efi_memory_mapped_device_path_t *mempath;
+-  grub_efi_handle_t image_handle;
+-  grub_efi_boot_services_t *b;
+-  grub_efi_status_t status;
+-  grub_efi_loaded_image_t *loaded_image;
+-  int len;
++/* Raw ARM zImage + DTB boot: bypass firmware LoadImage security by jumping
++   straight to the zImage decompressor with r0=0, r1=machine-type, r2=DTB. */
+ 
+-  mempath = grub_malloc (2 * sizeof (grub_efi_memory_mapped_device_path_t));
+-  if (!mempath)
+-    return grub_errno;
+ 
+-  mempath[0].header.type = GRUB_EFI_HARDWARE_DEVICE_PATH_TYPE;
+-  mempath[0].header.subtype = GRUB_EFI_MEMORY_MAPPED_DEVICE_PATH_SUBTYPE;
+-  mempath[0].header.length = grub_cpu_to_le16_compile_time (sizeof (*mempath));
+-  mempath[0].memory_type = GRUB_EFI_LOADER_DATA;
+-  mempath[0].start_address = addr;
+-  mempath[0].end_address = addr + size;
++/* Reserve output, compressed image and workspace together. Never write an
++   unallocated low address: firmware can reject this arena safely. */
++#define RAW_ARENA_BASE 0x02000000u
++#define RAW_ARENA_SIZE 0x02200000u
++#define RAW_KERNEL_BASE 0x03a00000u
++#define RAW_KERNEL_ROOM 0x00800000u
++#define RAW_FDT_PHYS_OFFSET 0x04200000u
+ 
+-  mempath[1].header.type = GRUB_EFI_END_DEVICE_PATH_TYPE;
+-  mempath[1].header.subtype = GRUB_EFI_END_ENTIRE_DEVICE_PATH_SUBTYPE;
+-  mempath[1].header.length = sizeof (grub_efi_device_path_t);
++/* No stack accesses after C is cleared; r11/r12 preserve boot arguments.
++   Identity-mapped EFI execution is required through the MMU-off boundary. */
++extern void raw_transition (grub_addr_t entry, void *dtb) __attribute__((noreturn));
++__asm__ (
++".text\n.arch armv7-a\n.align 2\n.arm\nraw_transition:\n"
++"cpsid if\nmov r11,r0\nmov r12,r1\ndsb sy\n"
++"mrc p15,0,r0,c1,c0,0\nbic r0,r0,#4\nmcr p15,0,r0,c1,c0,0\nisb\n"
++"mrc p15,1,r0,c0,c0,1\nlsr r3,r0,#23\nands r3,r3,#14\nbeq 5f\nmov r10,#0\n"
++"1: add r2,r10,r10,lsr #1\nlsr r1,r0,r2\nand r1,r1,#7\ncmp r1,#2\nblt 4f\n"
++"mcr p15,2,r10,c0,c0,0\nisb\nmrc p15,1,r1,c0,c0,0\n"
++"and r2,r1,#7\nadd r2,r2,#4\nmovw r4,#0x3ff\nands r4,r4,r1,lsr #3\nclz r5,r4\n"
++"movw r6,#0x7fff\nand r1,r6,r1,lsr #13\nmov r6,#1\nmovne r4,r4,lsl r5\nmovne r6,r6,lsl r5\n"
++"2: mov r9,r1\n3: lsl r5,r9,r2\norr r5,r5,r4\norr r5,r5,r10\n"
++"mcr p15,0,r5,c7,c14,2\nsubs r9,r9,#1\nbge 3b\nsubs r4,r4,r6\nbcs 2b\n"
++"4: add r10,r10,#2\ncmp r3,r10\nbgt 1b\n"
++"5: mov r0,#0\nmcr p15,2,r0,c0,c0,0\ndsb sy\nisb\n"
++"mrc p15,0,r0,c1,c0,0\nbic r0,r0,#1\nbic r0,r0,#0x1000\nbic r0,r0,#0x800\n"
++"dsb sy\nmcr p15,0,r0,c1,c0,0\nisb\nmov r0,#0\n"
++"mcr p15,0,r0,c8,c7,0\nmcr p15,0,r0,c7,c5,0\nmcr p15,0,r0,c7,c5,6\ndsb sy\nisb\n"
++"mov r2,r12\nmvn r1,#0\nmov r0,#0\nbx r11\n");
+ 
+-  b = grub_efi_system_table->boot_services;
+-  status = b->load_image (0, grub_efi_image_handle,
+-			  (grub_efi_device_path_t *) mempath,
+-			  (void *) addr, size, &image_handle);
+-  if (status != GRUB_EFI_SUCCESS)
+-    return grub_error (GRUB_ERR_BAD_OS, "cannot load image");
++static int
++raw_identity_page (grub_addr_t va)
++{
++  grub_uint32_t par, sctlr, saved;
++  __asm__ volatile ("mrc p15,0,%0,c1,c0,0" : "=r" (sctlr));
++  if (!(sctlr & 1))
++    return 1;
++  /* ATS1CPR/PAR is per CPU; mask IRQ/FIQ around the paired access. */
++  __asm__ volatile ("mrs %1,cpsr\n cpsid if\n mcr p15,0,%2,c7,c8,0\n isb\n"
++                    "mrc p15,0,%0,c7,c4,0\n msr cpsr_c,%1"
++                    : "=&r" (par), "=&r" (saved) : "r" (va) : "memory", "cc");
++  return !(par & 1) && (par & 0xfffff000u) == (va & 0xfffff000u);
++}
+ 
+-  grub_dprintf ("linux", "linux command line: '%s'\n", args);
+-
+-  /* Convert command line to UCS-2 */
+-  loaded_image = grub_efi_get_loaded_image (image_handle);
+-  if (loaded_image == NULL)
+-    {
+-      grub_error (GRUB_ERR_BAD_FIRMWARE, "missing loaded_image proto");
+-      goto unload;
+-    }
+-  loaded_image->load_options_size = len =
+-    (grub_strlen (args) + 1) * sizeof (grub_efi_char16_t);
+-  loaded_image->load_options =
+-    grub_efi_allocate_any_pages (GRUB_EFI_BYTES_TO_PAGES (loaded_image->load_options_size));
+-  if (!loaded_image->load_options)
++static grub_err_t
++grub_arm_raw_zimage_boot (grub_addr_t addr, grub_size_t size, char *args)
++{
++  void *src_fdt, *target_fdt, *arena;
++  grub_size_t fdt_size;
++  grub_uint32_t usable[2];
++  int chosen;
++  grub_addr_t page;
++  grub_uint32_t cpsr;
++  __asm__ volatile ("mrs %0,cpsr" : "=r" (cpsr));
++  if ((cpsr & 31) != 19)
++    return grub_error (GRUB_ERR_BAD_OS, "raw: SVC mode required, cpsr=%x", cpsr);
++  if (!raw_identity_page ((grub_addr_t) raw_transition) ||
++      !raw_identity_page ((grub_addr_t) raw_transition + 512))
++    return grub_error (GRUB_ERR_BAD_OS, "raw: transition not identity mapped");
++  for (page = RAW_ARENA_BASE; page < RAW_FDT_PHYS_OFFSET + 0x10000u; page += 4096)
++    if (!raw_identity_page (page))
++      return grub_error (GRUB_ERR_BAD_OS, "raw: arena not identity mapped at %p", (void *) page);
++  grub_printf ("GRUB-FIX2: SVC and identity mappings verified\n");
++  if (size + 0x100000u > RAW_KERNEL_ROOM)
++    return grub_error (GRUB_ERR_BAD_OS, "raw: kernel/workspace exceeds arena");
++  arena = grub_efi_allocate_pages_real (RAW_ARENA_BASE,
++      GRUB_EFI_BYTES_TO_PAGES (RAW_ARENA_SIZE), GRUB_EFI_ALLOCATE_ADDRESS,
++      GRUB_EFI_LOADER_CODE);
++  if (!arena)
++    return grub_error (GRUB_ERR_OUT_OF_MEMORY, "raw: low arena unavailable");
++  src_fdt = grub_fdt_load (grub_strlen (args) + 512);
++  if (!src_fdt)
++    goto fail_arena;
++  chosen = grub_fdt_find_subnode (src_fdt, 0, "chosen");
++  if (chosen < 0)
++    chosen = grub_fdt_add_subnode (src_fdt, 0, "chosen");
++  /* Root DT uses one address and one size cell. Exclude low firmware/FB
++     region; force AUTO_ZRELADDR to select the reserved 32-MiB RAM base. */
++  usable[0] = grub_cpu_to_be32 (RAW_ARENA_BASE);
++  usable[1] = grub_cpu_to_be32 (0x80000000u - RAW_ARENA_BASE);
++  if (chosen < 0 ||
++      grub_fdt_set_prop (src_fdt, chosen, "bootargs", args, grub_strlen (args)+1) ||
++      grub_fdt_set_prop (src_fdt, chosen, "linux,usable-memory-range", usable, sizeof usable))
++    goto fail_fdt;
++  fdt_size = grub_fdt_get_totalsize (src_fdt);
++  target_fdt = grub_efi_allocate_pages_real (RAW_FDT_PHYS_OFFSET,
++      GRUB_EFI_BYTES_TO_PAGES (fdt_size), GRUB_EFI_ALLOCATE_ADDRESS,
++      GRUB_EFI_LOADER_DATA);
++  if (!target_fdt)
++    goto fail_fdt;
++  grub_memcpy (target_fdt, src_fdt, fdt_size);
++  grub_memcpy ((void *) RAW_KERNEL_BASE, (void *) addr, size);
++  grub_fdt_unload ();
++  grub_printf ("GRUB-FIX2: kernel=%p output=0x02008000 dtb=%p\n",
++               (void *) RAW_KERNEL_BASE, target_fdt);
++  grub_printf ("GRUB-FIX2: exiting EFI; stackless transition next\n");
++  if (grub_efi_finish_boot_services (NULL, NULL, NULL, NULL, NULL))
+     return grub_errno;
++  /* No firmware calls, allocation, console, or stack access in transition. */
++  raw_transition (RAW_KERNEL_BASE, target_fdt);
++fail_fdt:
++  grub_fdt_unload ();
++fail_arena:
++  grub_efi_free_pages (RAW_ARENA_BASE, GRUB_EFI_BYTES_TO_PAGES (RAW_ARENA_SIZE));
++  return grub_error (GRUB_ERR_BAD_OS, "raw: DTB/arena preparation failed");
++}
+ 
+-  loaded_image->load_options_size =
+-    2 * grub_utf8_to_utf16 (loaded_image->load_options, len,
+-			    (grub_uint8_t *) args, len, NULL);
+-
+-  grub_dprintf ("linux", "starting image %p\n", image_handle);
+-  status = b->start_image (image_handle, 0, NULL);
+-
+-  /* When successful, not reached */
+-  grub_error (GRUB_ERR_BAD_OS, "start_image() returned 0x%" PRIxGRUB_EFI_UINTN_T, status);
+-  grub_efi_free_pages ((grub_addr_t) loaded_image->load_options,
+-		       GRUB_EFI_BYTES_TO_PAGES (loaded_image->load_options_size));
+-unload:
+-  b->unload_image (image_handle);
+-
+-  return grub_errno;
++grub_err_t
++grub_arch_efi_linux_boot_image (grub_addr_t addr, grub_size_t size, char *args)
++{
++  grub_printf ("GRUB-STAGE: boot_image enter\n");
++  return grub_arm_raw_zimage_boot (addr, size, args);
+ }
+ 
+ static grub_err_t
+diff --git a/include/grub/compiler-rt.h b/include/grub/compiler-rt.h
+--- a/include/grub/compiler-rt.h	2020-12-18 14:03:58
++++ b/include/grub/compiler-rt.h	2026-11-27 02:27:24
+@@ -110,12 +110,12 @@
+ 
+ #endif
+ 
+-#if defined(__mips__) || defined(__riscv) || defined(__sparc__)
++#if defined(__mips__) || defined(__riscv) || defined(__sparc__) || defined(__arm__)
+ int
+ EXPORT_FUNC (__clzsi2) (grub_uint32_t val);
+ #endif
+ 
+-#if defined(__mips__) || defined(__riscv) || defined(__sparc__)
++#if defined(__mips__) || defined(__riscv) || defined(__sparc__) || defined(__arm__)
+ int
+ EXPORT_FUNC (__clzdi2) (grub_uint64_t val);
+ #endif
