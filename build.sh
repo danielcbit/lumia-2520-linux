@@ -7,7 +7,8 @@
 #   ./build.sh initramfs      rescue initramfs root   -> out/initramfs/
 #   ./build.sh kernel         zImage, DTB, modules    -> out/
 #   ./build.sh grub           GRUB arm-efi loader     -> out/boot.efi
-#   ./build.sh all            initramfs kernel grub
+#   ./build.sh shim           Windows boot shim       -> out/bootproof-unsigned.efi
+#   ./build.sh all            initramfs kernel grub shim
 #
 # Environment: AUTHORIZED_KEYS=<file> enables key-only SSH in the rescue
 # system and for root on the SD system. JOBS=<n> limits parallelism.
@@ -35,7 +36,8 @@ step() {
 	initramfs) builder bash /src/initramfs/build.sh ;;
 	kernel)    builder bash /src/kernel/build.sh ;;
 	grub)      builder bash /src/boot/grub/build.sh ;;
-	all)       for s in initramfs kernel grub; do step "$s"; done ;;
+	shim)      builder bash /src/boot/shim/build.sh ;;
+	all)       for s in initramfs kernel grub shim; do step "$s"; done ;;
 	*)         awk 'NR>1 && !/^#/{exit} NR>1{sub(/^# ?/,""); print}' "$0"; exit 1 ;;
 	esac
 }

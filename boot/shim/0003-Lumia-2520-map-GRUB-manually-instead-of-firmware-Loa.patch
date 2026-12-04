@@ -1,0 +1,316 @@
+From 6d86ae396212ae02de297ef6465201b73d7840d3 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Thu, 3 Dec 2026 08:16:41 -0700
+Subject: [PATCH 3/3] Lumia 2520: map GRUB manually instead of firmware
+ LoadImage
+
+The firmware's LoadImage rejects the child image with EFI_SECURITY_VIOLATION
+(0x8000001A) even when it is test-signed with the certificate bootmgr
+accepts. Map the PE ourselves: copy headers and sections, apply the base
+relocations, clean the D-cache to PoU and invalidate the I-cache, install a
+fabricated EFI_LOADED_IMAGE_PROTOCOL on a new handle, then call the entry
+point. Also print the EFI conventional memory map, which the DT /memory
+and reserved-memory nodes were derived from.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ README-2520.md   |   2 +-
+ src/EFIApp2520.c | 215 ++++++++++++++++++++++++++++++++++++++++-------
+ 2 files changed, 185 insertions(+), 32 deletions(-)
+
+diff --git a/README-2520.md b/README-2520.md
+index 2d705c3..3a249d6 100644
+--- a/README-2520.md
++++ b/README-2520.md
+@@ -2,7 +2,7 @@
+ 
+ This variant compiles upstream `src/BlApplicationEntry.c` and `src/Context.c` unchanged from fa123f79dbc98723f312510081e9db4e00f12a2b. `clang-compat.h` supplies missing SAL, wchar and interrupt intrinsics for cross-compilation. GNU EFI headers are from the pinned upstream submodule; no GNU EFI CRT or library is linked.
+ 
+-`src/EFIApp2520.c` replaces only the MSM8994/AArch64 ELF payload path. It uses direct EFI protocol calls to locate and read `\\boot.efi`, then `LoadImage` and `StartImage`. It does not exit boot services or write SoC registers. Diagnostics pause before a cold reset if the payload cannot start. Windows must remain the default BCD entry.
++`src/EFIApp2520.c` replaces only the MSM8994/AArch64 ELF payload path. It uses direct EFI protocol calls to locate and read `\\boot.efi`, then **manually maps the PE image, applies its HIGHLOW base relocations, and interworking-jumps to the entry point** (it does NOT use `LoadImage`/`StartImage` — the firmware rejects test-signed images with `EFI_SECURITY_VIOLATION 0x8000001A`). It does not exit boot services or write SoC registers. Diagnostics (`memmap_report`, `gop_report`, stage markers) print to the EFI console (visible on HDMI). Windows must remain the default BCD entry.
+ 
+ Build on the current macOS host:
+ 
+diff --git a/src/EFIApp2520.c b/src/EFIApp2520.c
+index 3eed7e0..0bc9b92 100644
+--- a/src/EFIApp2520.c
++++ b/src/EFIApp2520.c
+@@ -1,6 +1,11 @@
+-/* ARM32 replacement for the reference's MSM8994/AArch64 ELF payload loader.
++/* ARM32 payload loader for the Lumia 2520 (MSM8974).
+  * Reference BlApplicationEntry.c and Context.c are compiled unchanged.
+- * No GNU EFI CRT, library initialization, SoC-specific writes, or ExitBootServices.
++ *
++ * Instead of BootServices->LoadImage (which the firmware rejects with
++ * EFI_SECURITY_VIOLATION even for a test-signed image), this maps the GRUB
++ * PE into memory itself, applies relocations, fabricates a LoadedImage
++ * protocol, and jumps straight to the entry point -- the same bypass the
++ * upstream boot-shim uses for its ELF payload. No ExitBootServices here.
+  */
+ #include <efi.h>
+ #include <efilib.h>
+@@ -11,7 +16,10 @@ static EFI_GUID InfoGuid = EFI_FILE_INFO_ID;
+ static EFI_GUID DevicePathGuid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+ static EFI_GUID LoadedImageGuid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+ 
+-/* Preserve the filesystem identity when loading the payload from memory. */
++static UINT32 rd32(const UINT8 *p){return (UINT32)p[0]|((UINT32)p[1]<<8)|((UINT32)p[2]<<16)|((UINT32)p[3]<<24);}
++static UINT16 rd16(const UINT8 *p){return (UINT16)p[0]|((UINT16)p[1]<<8);}
++
++/* Preserve the filesystem identity for the payload's LoadedImage FilePath. */
+ static EFI_DEVICE_PATH *payload_path(EFI_BOOT_SERVICES *bs, EFI_HANDLE device) {
+     EFI_DEVICE_PATH *source=0;
+     if(EFI_ERROR(bs->HandleProtocol(device,&DevicePathGuid,(VOID**)&source))) return 0;
+@@ -43,43 +51,103 @@ static void report(EFI_SYSTEM_TABLE *st, CHAR16 *stage, UINTN value) {
+     CHAR16 hex[11]=L"0x00000000";
+     for(UINTN i=0;i<8;i++) hex[2+i]=digits[(value>>(28-4*i))&15];
+     say(st,L"L2520 REF: ");say(st,stage);say(st,L" ");say(st,hex);say(st,L"\r\n");
+-    st->BootServices->Stall(1500000);
++    st->BootServices->Stall(1200000);
+ }
+ static void stop(EFI_SYSTEM_TABLE *st, CHAR16 *text) {
+     say(st,text);
+-    /* Allow diagnostics to be read, then cold reset; never return across contexts. */
+     st->BootServices->Stall(15000000);
+     st->RuntimeServices->ResetSystem(EfiResetCold,EFI_SUCCESS,0,0);
+     for(;;) {}
+ }
++/* Clean D-cache to PoU and invalidate I-cache so the copied code is visible. */
++static void flush_cache(void *start, UINTN len) {
++    UINTN a=(UINTN)start & ~(UINTN)31;
++    UINTN end=(UINTN)start+len;
++    for(; a<end; a+=32)
++        __asm__ volatile("mcr p15,0,%0,c7,c11,1" :: "r"(a) : "memory");
++    __asm__ volatile("dsb" ::: "memory");
++    __asm__ volatile("mcr p15,0,%0,c7,c5,0" :: "r"(0) : "memory");
++    __asm__ volatile("dsb" ::: "memory");
++    __asm__ volatile("isb" ::: "memory");
++}
++/* Dump the EFI memory map so the DTB /memory node can be made authoritative. */
++static void sayhex(EFI_SYSTEM_TABLE *st, CHAR16 *label, UINTN value) {
++    CHAR16 digits[]=L"0123456789ABCDEF";
++    CHAR16 hex[11]=L"0x00000000";
++    for(UINTN i=0;i<8;i++) hex[2+i]=digits[(value>>(28-4*i))&15];
++    say(st,label);say(st,hex);
++}
++static void memmap_report(EFI_SYSTEM_TABLE *st) {
++    EFI_BOOT_SERVICES *bs=st->BootServices;
++    UINTN size=0,key=0,descsize=0;
++    UINT32 descver=0;
++    EFI_MEMORY_DESCRIPTOR *map=0;
++    bs->GetMemoryMap(&size,0,&key,&descsize,&descver);
++    size+=4*descsize;
++    if(EFI_ERROR(bs->AllocatePool(EfiLoaderData,size,(VOID**)&map))) return;
++    if(EFI_ERROR(bs->GetMemoryMap(&size,map,&key,&descsize,&descver))) {bs->FreePool(map);return;}
++    UINTN convpages=0;
++    say(st,L"L2520 REF: --- conventional memory regions ---\r\n");
++    for(UINTN off=0; off+descsize<=size; off+=descsize) {
++        EFI_MEMORY_DESCRIPTOR *d=(EFI_MEMORY_DESCRIPTOR*)((UINT8*)map+off);
++        if(d->Type==7) {
++            convpages+=(UINTN)d->NumberOfPages;
++            sayhex(st,L"conv start ",(UINTN)d->PhysicalStart);
++            sayhex(st,L" pages ",(UINTN)d->NumberOfPages);
++            say(st,L"\r\n");
++            bs->Stall(300000);
++        }
++    }
++    sayhex(st,L"L2520 REF: total conv MB ",(convpages>>8));
++    say(st,L"\r\n");
++    bs->Stall(2000000);
++    bs->FreePool(map);
++}
++/* Report the live GOP framebuffer so the DTB simplefb node can be matched. */
++static void gop_report(EFI_SYSTEM_TABLE *st) {
++    EFI_BOOT_SERVICES *bs=st->BootServices;
++    EFI_GUID gopGuid=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
++    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop=0;
++    if(EFI_ERROR(bs->LocateProtocol(&gopGuid,0,(VOID**)&gop)) || !gop || !gop->Mode) {
++        say(st,L"L2520 REF: GOP not available\r\n");
++        return;
++    }
++    report(st,L"GOP framebuffer",(UINTN)gop->Mode->FrameBufferBase);
++    report(st,L"GOP fb size",(UINTN)gop->Mode->FrameBufferSize);
++    if(gop->Mode->Info) {
++        report(st,L"GOP width",gop->Mode->Info->HorizontalResolution);
++        report(st,L"GOP height",gop->Mode->Info->VerticalResolution);
++        report(st,L"GOP pixfmt",gop->Mode->Info->PixelFormat);
++        report(st,L"GOP stride",gop->Mode->Info->PixelsPerScanLine);
++    }
++}
++
+ EFI_STATUS EFIApp_Main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+                       PBOOT_APPLICATION_PARAMETER_BLOCK params) {
+     (void)params;
+     EFI_BOOT_SERVICES *bs=st->BootServices;
+-    EFI_HANDLE *handles=0,child=0;
++    EFI_HANDLE *handles=0;
+     UINTN count=0;
+     EFI_STATUS status;
+     say(st,L"\r\nL2520 REF: firmware context reached\r\n");
+-    bs->Stall(3000000);
++    bs->Stall(2000000);
+     status=bs->LocateHandleBuffer(ByProtocol,&SfsGuid,0,&count,&handles);
+     if(EFI_ERROR(status)) stop(st,L"L2520 REF: filesystem enumeration failed\r\n");
+     report(st,L"filesystem count",count);
+     for(UINTN i=0;i<count;i++) {
+-        report(st,L"filesystem index",i);
+         EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs=0;
+         EFI_FILE_PROTOCOL *root=0,*file=0;
+         status=bs->HandleProtocol(handles[i],&SfsGuid,(VOID**)&fs);
+-        if(EFI_ERROR(status)) {report(st,L"HandleProtocol status",status);continue;}
++        if(EFI_ERROR(status)) continue;
+         status=fs->OpenVolume(fs,&root);
+-        if(EFI_ERROR(status)) {report(st,L"OpenVolume status",status);continue;}
++        if(EFI_ERROR(status)) continue;
+         status=root->Open(root,&file,L"\\boot.efi",EFI_FILE_MODE_READ,0);
+         root->Close(root);
+-        if(EFI_ERROR(status)) {report(st,L"Open boot.efi status",status);continue;}
++        if(EFI_ERROR(status)) continue;
+         say(st,L"L2520 REF: opened boot.efi\r\n");
+         UINTN infoSize=0;
+         EFI_FILE_INFO *info=0;
+         status=file->GetInfo(file,&InfoGuid,&infoSize,0);
+-        report(st,L"GetInfo query status",status);
+         if(status!=EFI_BUFFER_TOO_SMALL || infoSize>65536) {file->Close(file);continue;}
+         status=bs->AllocatePool(EfiLoaderData,infoSize,(VOID**)&info);
+         if(EFI_ERROR(status)) {file->Close(file);continue;}
+@@ -89,32 +157,117 @@ EFI_STATUS EFIApp_Main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+         }
+         UINTN length=(UINTN)info->FileSize;
+         bs->FreePool(info);
+-        VOID *buffer=0;
+-        status=bs->AllocatePool(EfiLoaderData,length,&buffer);
++        UINT8 *buffer=0;
++        status=bs->AllocatePool(EfiLoaderData,length,(VOID**)&buffer);
+         if(EFI_ERROR(status)) {file->Close(file);continue;}
+         UINTN read=length;
+         status=file->Read(file,&read,buffer);
+         file->Close(file);
+         if(EFI_ERROR(status)||read!=length) {bs->FreePool(buffer);continue;}
+-        EFI_DEVICE_PATH *path=payload_path(bs,handles[i]);
+-        if(!path) {bs->FreePool(buffer);continue;}
+-        status=bs->LoadImage(FALSE,image,path,buffer,length,&child);
++
++        /* ---- Parse the PE ---- */
++        if(length<0x100 || rd16(buffer)!=0x5a4d) {bs->FreePool(buffer);continue;}
++        UINTN nt=(UINTN)rd32(buffer+0x3c);
++        if(nt+24>length || rd32(buffer+nt)!=0x4550) {bs->FreePool(buffer);continue;}
++        UINTN fh=nt+4;
++        UINTN nsec=rd16(buffer+fh+2);
++        UINTN sizeopt=rd16(buffer+fh+16);
++        UINTN opt=fh+20;
++        if(rd16(buffer+opt)!=0x10b) {bs->FreePool(buffer);continue;} /* PE32 only */
++        UINTN ep=rd32(buffer+opt+16);
++        UINTN imageBase=rd32(buffer+opt+28);
++        UINTN sizeImage=rd32(buffer+opt+56);
++        UINTN sizeHeaders=rd32(buffer+opt+60);
++        UINTN relocRva=rd32(buffer+opt+96+8*5);
++        UINTN relocSize=rd32(buffer+opt+96+8*5+4);
++        UINTN secoff=opt+sizeopt;
++        if(ep==0 || ep>=sizeImage || sizeImage>0x4000000 || sizeHeaders>length) {
++            bs->FreePool(buffer);continue;
++        }
++        report(st,L"PE SizeOfImage",sizeImage);
++
++        /* ---- Allocate and map ---- */
++        EFI_PHYSICAL_ADDRESS loaded=0;
++        UINTN pages=(sizeImage+0xfff)>>12;
++        status=bs->AllocatePages(AllocateAnyPages,EfiLoaderCode,pages,&loaded);
++        if(EFI_ERROR(status)) {report(st,L"AllocatePages status",status);bs->FreePool(buffer);continue;}
++        UINT8 *base=(UINT8*)(UINTN)loaded;
++        for(UINTN z=0;z<sizeImage;z++) base[z]=0;
++        for(UINTN z=0;z<sizeHeaders;z++) base[z]=buffer[z];
++        for(UINTN s=0;s<nsec;s++) {
++            UINTN o=secoff+40*s;
++            UINTN vs=rd32(buffer+o+8), va=rd32(buffer+o+12);
++            UINTN rs=rd32(buffer+o+16), rp=rd32(buffer+o+20);
++            if(rs==0) continue;
++            if(va+rs>sizeImage || rp+rs>length) {bs->FreePool(buffer);continue;}
++            for(UINTN z=0;z<rs;z++) base[va+z]=buffer[rp+z];
++        }
+         bs->FreePool(buffer);
+-        if(EFI_ERROR(status)) {
+-            bs->FreePool(path);
+-            report(st,L"LoadImage status",status);
+-            say(st,L"L2520 REF: LoadImage failed; checking next filesystem\r\n");
+-            continue;
++        report(st,L"mapped at",(UINTN)base);
++
++        /* ---- Relocations (ImageBase is 0 for GRUB, delta = load addr) ---- */
++        UINTN delta=(UINTN)base-imageBase;
++        UINTN applied=0;
++        if(relocSize && relocRva+relocSize<=sizeImage) {
++            UINT8 *r=base+relocRva;
++            UINT8 *rend=r+relocSize;
++            while(r+8<=rend) {
++                UINT32 pageva=rd32(r), blocksz=rd32(r+4);
++                if(blocksz<8 || r+blocksz>rend) break;
++                UINTN n=(blocksz-8)/2;
++                for(UINTN j=0;j<n;j++) {
++                    UINT16 e=rd16(r+8+2*j);
++                    UINTN type=e>>12, off=e&0xfff;
++                    if(type==0) continue;
++                    if(type==3) {
++                        UINTN patch=pageva+off;
++                        if(patch+4<=sizeImage) {
++                            UINT32 v=rd32(base+patch)+(UINT32)delta;
++                            base[patch]=(UINT8)v;base[patch+1]=(UINT8)(v>>8);
++                            base[patch+2]=(UINT8)(v>>16);base[patch+3]=(UINT8)(v>>24);
++                            applied++;
++                        }
++                    } else { report(st,L"unsupported reloc type",type); }
++                }
++                r+=blocksz;
++            }
+         }
+-        EFI_LOADED_IMAGE_PROTOCOL *loaded=0;
+-        status=bs->HandleProtocol(child,&LoadedImageGuid,(VOID**)&loaded);
+-        if(EFI_ERROR(status)||!loaded) stop(st,L"L2520 REF: no child image protocol\r\n");
+-        loaded->DeviceHandle=handles[i];
+-        bs->FreePool(path);
+-        say(st,L"L2520 REF: starting GRUB\r\n");
+-        bs->Stall(3000000);
+-        status=bs->StartImage(child,0,0);
+-        stop(st,L"L2520 REF: child returned\r\n");
++        report(st,L"relocs applied",applied);
++        flush_cache(base,sizeImage);
++
++        /* ---- Fabricate a LoadedImage protocol on a fresh handle ---- */
++        EFI_DEVICE_PATH *path=payload_path(bs,handles[i]);
++        EFI_LOADED_IMAGE_PROTOCOL *li=0;
++        status=bs->AllocatePool(EfiLoaderData,sizeof(*li),(VOID**)&li);
++        if(EFI_ERROR(status)) stop(st,L"L2520 REF: LoadedImage alloc failed\r\n");
++        li->Revision=EFI_LOADED_IMAGE_PROTOCOL_REVISION;
++        li->ParentHandle=image;
++        li->SystemTable=st;
++        li->DeviceHandle=handles[i];
++        li->FilePath=path;
++        li->Reserved=0;
++        li->LoadOptionsSize=0;
++        li->LoadOptions=0;
++        li->ImageBase=base;
++        li->ImageSize=sizeImage;
++        li->ImageCodeType=EfiLoaderCode;
++        li->ImageDataType=EfiLoaderData;
++        li->Unload=0;
++        EFI_HANDLE child=0;
++        status=bs->InstallProtocolInterface(&child,&LoadedImageGuid,EFI_NATIVE_INTERFACE,li);
++        if(EFI_ERROR(status)) {report(st,L"InstallProtocol status",status);stop(st,L"L2520 REF: InstallProtocol failed\r\n");}
++        if(path) bs->InstallProtocolInterface(&child,&DevicePathGuid,EFI_NATIVE_INTERFACE,path);
++
++        /* ---- Jump to the entry point (ARM-mode, interworks from Thumb) ---- */
++        memmap_report(st);
++        gop_report(st);
++        report(st,L"entry point",(UINTN)(base+ep));
++        say(st,L"L2520 REF: jumping to GRUB\r\n");
++        bs->Stall(1500000);
++        EFI_IMAGE_ENTRY_POINT entry=(EFI_IMAGE_ENTRY_POINT)(base+ep);
++        status=entry(child,st);
++        report(st,L"GRUB returned",status);
++        stop(st,L"L2520 REF: GRUB exited\r\n");
+     }
+     stop(st,L"L2520 REF: boot.efi not found or unreadable\r\n");
+     return EFI_NOT_FOUND;
+-- 
+2.54.0 (Apple Git-157)
+

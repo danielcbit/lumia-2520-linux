@@ -1,0 +1,193 @@
+From 93c4951c8833981d0394079a08b65f939810c208 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Fri, 27 Nov 2026 14:34:23 -0700
+Subject: [PATCH 1/3] Add Lumia 2520 EFI chainloader using unchanged reference
+ startup
+
+---
+ README-2520.md   |  24 +++++++++++
+ build-2520.sh    |  11 +++++
+ clang-compat.h   |   6 +++
+ src/EFIApp2520.c | 108 +++++++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 149 insertions(+)
+ create mode 100644 README-2520.md
+ create mode 100644 build-2520.sh
+ create mode 100644 clang-compat.h
+ create mode 100644 src/EFIApp2520.c
+
+diff --git a/README-2520.md b/README-2520.md
+new file mode 100644
+index 0000000..2d705c3
+--- /dev/null
++++ b/README-2520.md
+@@ -0,0 +1,24 @@
++# Lumia 2520 reference-based chainloader
++
++This variant compiles upstream `src/BlApplicationEntry.c` and `src/Context.c` unchanged from fa123f79dbc98723f312510081e9db4e00f12a2b. `clang-compat.h` supplies missing SAL, wchar and interrupt intrinsics for cross-compilation. GNU EFI headers are from the pinned upstream submodule; no GNU EFI CRT or library is linked.
++
++`src/EFIApp2520.c` replaces only the MSM8994/AArch64 ELF payload path. It uses direct EFI protocol calls to locate and read `\\boot.efi`, then `LoadImage` and `StartImage`. It does not exit boot services or write SoC registers. Diagnostics pause before a cold reset if the payload cannot start. Windows must remain the default BCD entry.
++
++Build on the current macOS host:
++
++```sh
++git submodule update --init
++bash build-2520.sh
++```
++
++Requires Homebrew LLVM/LLD. Produces `build-2520/BootShim2520.efi` (unsigned) and a linker map. Sign separately using the existing local test certificate. Do not assume signing implies hardware trust or boot success.
++
++Offline entry test from the bring-up workspace:
++
++```sh
++.audit-venv/bin/python test_reference_entry.py \
++ src/boot-shim/build-2520/BootShim2520.efi \
++ src/boot-shim/build-2520/BootShim2520.map
++```
++
++The test checks PE layout/relocation types and emulates the real Thumb entry, intercepting the context-switch and EFI payload boundaries to verify argument propagation. It does NOT validate CP15/MMU behavior or actual firmware calls. Hardware validation is pending.
+diff --git a/build-2520.sh b/build-2520.sh
+new file mode 100644
+index 0000000..47c29f0
+--- /dev/null
++++ b/build-2520.sh
+@@ -0,0 +1,11 @@
++#!/bin/bash
++set -euo pipefail
++cd "$(dirname "$0")"
++OUT=build-2520
++mkdir -p "$OUT"
++CC=${CC:-/opt/homebrew/opt/llvm/bin/clang}
++LD=${LD:-/opt/homebrew/bin/lld-link}
++for unit in BlApplicationEntry Context EFIApp2520; do
++ "$CC" --target=thumbv7-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -O0 -D_ARM -DHAVE_USE_MS_ABI -include clang-compat.h -Iinclude -Ignu-efi/inc -Ignu-efi/inc/arm -c "src/$unit.c" -o "$OUT/$unit.obj"
++done
++"$LD" /machine:arm /subsystem:boot_application /entry:BlApplicationEntry /nodefaultlib /base:0x400000 /filealign:512 /nxcompat:no "/map:$OUT/BootShim2520.map" "/out:$OUT/BootShim2520.efi" "$OUT/BlApplicationEntry.obj" "$OUT/Context.obj" "$OUT/EFIApp2520.obj"
+diff --git a/clang-compat.h b/clang-compat.h
+new file mode 100644
+index 0000000..6032790
+--- /dev/null
++++ b/clang-compat.h
+@@ -0,0 +1,6 @@
++/* Host-independent Clang compatibility for the reference MSVC sources. */
++#include <stddef.h>
++#include <arm_acle.h>
++#define _In_
++#define _disable() __asm__ volatile("cpsid i" ::: "memory")
++#define _enable() __asm__ volatile("cpsie i" ::: "memory")
+diff --git a/src/EFIApp2520.c b/src/EFIApp2520.c
+new file mode 100644
+index 0000000..ea7dc60
+--- /dev/null
++++ b/src/EFIApp2520.c
+@@ -0,0 +1,108 @@
++/* ARM32 replacement for the reference's MSM8994/AArch64 ELF payload loader.
++ * Reference BlApplicationEntry.c and Context.c are compiled unchanged.
++ * No GNU EFI CRT, library initialization, SoC-specific writes, or ExitBootServices.
++ */
++#include <efi.h>
++#include <efilib.h>
++#include "application.h"
++
++static EFI_GUID SfsGuid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
++static EFI_GUID InfoGuid = EFI_FILE_INFO_ID;
++static EFI_GUID DevicePathGuid = EFI_DEVICE_PATH_PROTOCOL_GUID;
++static EFI_GUID LoadedImageGuid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
++
++/* Preserve the filesystem identity when loading the payload from memory. */
++static EFI_DEVICE_PATH *payload_path(EFI_BOOT_SERVICES *bs, EFI_HANDLE device) {
++    EFI_DEVICE_PATH *source=0;
++    if(EFI_ERROR(bs->HandleProtocol(device,&DevicePathGuid,(VOID**)&source))) return 0;
++    UINT8 *p=(UINT8*)source;
++    UINTN prefix=0;
++    while(prefix<65536) {
++        UINTN length=(UINTN)p[2]|((UINTN)p[3]<<8);
++        if(length<4 || length>65536-prefix) return 0;
++        if(p[0]==0x7f && p[1]==0xff) break;
++        prefix+=length; p+=length;
++    }
++    if(prefix>=65536) return 0;
++    CHAR16 filename[]=L"\\boot.efi";
++    UINTN nodeSize=4+sizeof(filename), total=prefix+nodeSize+4;
++    UINT8 *path=0;
++    if(EFI_ERROR(bs->AllocatePool(EfiLoaderData,total,(VOID**)&path))) return 0;
++    for(UINTN i=0;i<prefix;i++) path[i]=((UINT8*)source)[i];
++    p=path+prefix;
++    p[0]=4;p[1]=4;p[2]=(UINT8)nodeSize;p[3]=(UINT8)(nodeSize>>8);
++    for(UINTN i=0;i<sizeof(filename);i++) p[4+i]=((UINT8*)filename)[i];
++    p+=nodeSize;p[0]=0x7f;p[1]=0xff;p[2]=4;p[3]=0;
++    return (EFI_DEVICE_PATH*)path;
++}
++static void say(EFI_SYSTEM_TABLE *st, CHAR16 *text) {
++    if(st->ConOut) st->ConOut->OutputString(st->ConOut,text);
++}
++static void stop(EFI_SYSTEM_TABLE *st, CHAR16 *text) {
++    say(st,text);
++    /* Allow diagnostics to be read, then cold reset; never return across contexts. */
++    st->BootServices->Stall(15000000);
++    st->RuntimeServices->ResetSystem(EfiResetCold,EFI_SUCCESS,0,0);
++    for(;;) {}
++}
++EFI_STATUS EFIApp_Main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
++                      PBOOT_APPLICATION_PARAMETER_BLOCK params) {
++    (void)params;
++    EFI_BOOT_SERVICES *bs=st->BootServices;
++    EFI_HANDLE *handles=0,child=0;
++    UINTN count=0;
++    EFI_STATUS status;
++    say(st,L"\r\nL2520 REF: firmware context reached\r\n");
++    bs->Stall(3000000);
++    status=bs->LocateHandleBuffer(ByProtocol,&SfsGuid,0,&count,&handles);
++    if(EFI_ERROR(status)) stop(st,L"L2520 REF: filesystem enumeration failed\r\n");
++    for(UINTN i=0;i<count;i++) {
++        EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs=0;
++        EFI_FILE_PROTOCOL *root=0,*file=0;
++        if(EFI_ERROR(bs->HandleProtocol(handles[i],&SfsGuid,(VOID**)&fs))) continue;
++        if(EFI_ERROR(fs->OpenVolume(fs,&root))) continue;
++        status=root->Open(root,&file,L"\\boot.efi",EFI_FILE_MODE_READ,0);
++        root->Close(root);
++        if(EFI_ERROR(status)) continue;
++        say(st,L"L2520 REF: opened boot.efi\r\n");
++        UINTN infoSize=0;
++        EFI_FILE_INFO *info=0;
++        status=file->GetInfo(file,&InfoGuid,&infoSize,0);
++        if(status!=EFI_BUFFER_TOO_SMALL || infoSize>65536) {file->Close(file);continue;}
++        status=bs->AllocatePool(EfiLoaderData,infoSize,(VOID**)&info);
++        if(EFI_ERROR(status)) {file->Close(file);continue;}
++        status=file->GetInfo(file,&InfoGuid,&infoSize,info);
++        if(EFI_ERROR(status) || info->FileSize==0 || info->FileSize>33554432) {
++            bs->FreePool(info);file->Close(file);continue;
++        }
++        UINTN length=(UINTN)info->FileSize;
++        bs->FreePool(info);
++        VOID *buffer=0;
++        status=bs->AllocatePool(EfiLoaderData,length,&buffer);
++        if(EFI_ERROR(status)) {file->Close(file);continue;}
++        UINTN read=length;
++        status=file->Read(file,&read,buffer);
++        file->Close(file);
++        if(EFI_ERROR(status)||read!=length) {bs->FreePool(buffer);continue;}
++        EFI_DEVICE_PATH *path=payload_path(bs,handles[i]);
++        if(!path) {bs->FreePool(buffer);continue;}
++        status=bs->LoadImage(FALSE,image,path,buffer,length,&child);
++        bs->FreePool(buffer);
++        if(EFI_ERROR(status)) {
++            bs->FreePool(path);
++            say(st,L"L2520 REF: LoadImage failed; checking next filesystem\r\n");
++            continue;
++        }
++        EFI_LOADED_IMAGE_PROTOCOL *loaded=0;
++        status=bs->HandleProtocol(child,&LoadedImageGuid,(VOID**)&loaded);
++        if(EFI_ERROR(status)||!loaded) stop(st,L"L2520 REF: no child image protocol\r\n");
++        loaded->DeviceHandle=handles[i];
++        bs->FreePool(path);
++        say(st,L"L2520 REF: starting GRUB\r\n");
++        bs->Stall(3000000);
++        status=bs->StartImage(child,0,0);
++        stop(st,L"L2520 REF: child returned\r\n");
++    }
++    stop(st,L"L2520 REF: boot.efi not found or unreadable\r\n");
++    return EFI_NOT_FOUND;
++}
+-- 
+2.54.0 (Apple Git-157)
+

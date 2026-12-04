@@ -1,0 +1,65 @@
+From b6b8a43dfc4fb744a43d63be96208ef96599deff Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Fri, 27 Nov 2026 14:42:32 -0700
+Subject: [PATCH 2/3] Report exact EFI filesystem and payload load statuses
+
+---
+ src/EFIApp2520.c | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/src/EFIApp2520.c b/src/EFIApp2520.c
+index ea7dc60..3eed7e0 100644
+--- a/src/EFIApp2520.c
++++ b/src/EFIApp2520.c
+@@ -38,6 +38,13 @@ static EFI_DEVICE_PATH *payload_path(EFI_BOOT_SERVICES *bs, EFI_HANDLE device) {
+ static void say(EFI_SYSTEM_TABLE *st, CHAR16 *text) {
+     if(st->ConOut) st->ConOut->OutputString(st->ConOut,text);
+ }
++static void report(EFI_SYSTEM_TABLE *st, CHAR16 *stage, UINTN value) {
++    CHAR16 digits[]=L"0123456789ABCDEF";
++    CHAR16 hex[11]=L"0x00000000";
++    for(UINTN i=0;i<8;i++) hex[2+i]=digits[(value>>(28-4*i))&15];
++    say(st,L"L2520 REF: ");say(st,stage);say(st,L" ");say(st,hex);say(st,L"\r\n");
++    st->BootServices->Stall(1500000);
++}
+ static void stop(EFI_SYSTEM_TABLE *st, CHAR16 *text) {
+     say(st,text);
+     /* Allow diagnostics to be read, then cold reset; never return across contexts. */
+@@ -56,18 +63,23 @@ EFI_STATUS EFIApp_Main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+     bs->Stall(3000000);
+     status=bs->LocateHandleBuffer(ByProtocol,&SfsGuid,0,&count,&handles);
+     if(EFI_ERROR(status)) stop(st,L"L2520 REF: filesystem enumeration failed\r\n");
++    report(st,L"filesystem count",count);
+     for(UINTN i=0;i<count;i++) {
++        report(st,L"filesystem index",i);
+         EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs=0;
+         EFI_FILE_PROTOCOL *root=0,*file=0;
+-        if(EFI_ERROR(bs->HandleProtocol(handles[i],&SfsGuid,(VOID**)&fs))) continue;
+-        if(EFI_ERROR(fs->OpenVolume(fs,&root))) continue;
++        status=bs->HandleProtocol(handles[i],&SfsGuid,(VOID**)&fs);
++        if(EFI_ERROR(status)) {report(st,L"HandleProtocol status",status);continue;}
++        status=fs->OpenVolume(fs,&root);
++        if(EFI_ERROR(status)) {report(st,L"OpenVolume status",status);continue;}
+         status=root->Open(root,&file,L"\\boot.efi",EFI_FILE_MODE_READ,0);
+         root->Close(root);
+-        if(EFI_ERROR(status)) continue;
++        if(EFI_ERROR(status)) {report(st,L"Open boot.efi status",status);continue;}
+         say(st,L"L2520 REF: opened boot.efi\r\n");
+         UINTN infoSize=0;
+         EFI_FILE_INFO *info=0;
+         status=file->GetInfo(file,&InfoGuid,&infoSize,0);
++        report(st,L"GetInfo query status",status);
+         if(status!=EFI_BUFFER_TOO_SMALL || infoSize>65536) {file->Close(file);continue;}
+         status=bs->AllocatePool(EfiLoaderData,infoSize,(VOID**)&info);
+         if(EFI_ERROR(status)) {file->Close(file);continue;}
+@@ -90,6 +102,7 @@ EFI_STATUS EFIApp_Main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+         bs->FreePool(buffer);
+         if(EFI_ERROR(status)) {
+             bs->FreePool(path);
++            report(st,L"LoadImage status",status);
+             say(st,L"L2520 REF: LoadImage failed; checking next filesystem\r\n");
+             continue;
+         }
+-- 
+2.54.0 (Apple Git-157)
+
