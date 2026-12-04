@@ -1,5 +1,5 @@
 {
-  "layer": "top", "position": "top", "height": 30,
+  "layer": "top", "position": "top", "height": 36,
   "modules-left": ["custom/apps", "wlr/taskbar"],
   "modules-center": ["clock"],
   "tray": { "spacing": 8 },

@@ -1,3 +1,5 @@
 XDG_CURRENT_DESKTOP=labwc:wlroots
 MOZ_ENABLE_WAYLAND=1
 GDK_BACKEND=wayland
+# Qt defaults to 9 pt; 128 dpi renders it as 12 pt (96 dpi basis)
+QT_FONT_DPI=128

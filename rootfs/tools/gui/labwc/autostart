@@ -1,4 +1,8 @@
 # RX113 lightweight session
+# GTK on Wayland takes its fonts from GSettings, not gtk-3.0/settings.ini
+gsettings set org.gnome.desktop.interface font-name 'DejaVu Sans 12'
+gsettings set org.gnome.desktop.interface document-font-name 'DejaVu Sans 12'
+gsettings set org.gnome.desktop.interface monospace-font-name 'DejaVu Sans Mono 12'
 swaybg -c '#1e2a38' >/dev/null 2>&1 &
 waybar >/dev/null 2>&1 &
 mako >/dev/null 2>&1 &

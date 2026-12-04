@@ -15,7 +15,7 @@ RUN sed -i 's/^Components: main$/Components: main non-free-firmware/' /etc/apt/s
       libgl1-mesa-dri libegl1 libgles2 mesa-utils mesa-utils-bin kmscube libdrm-tests \
       glmark2-es2-drm glmark2-es2-wayland labwc foot seatd xwayland \
       waybar fuzzel swaybg mako-notifier thunar gvfs mousepad libnotify-bin falkon \
-      fonts-dejavu-core fonts-font-awesome adwaita-icon-theme xdg-utils \
+      fonts-dejavu-core fonts-dejavu-mono fonts-font-awesome libglib2.0-bin adwaita-icon-theme xdg-utils \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 # Patched ModemManager (userspace/modemmanager), held so apt keeps it.
 COPY debs/ /tmp/debs/
@@ -55,9 +55,11 @@ RUN set -e; T=/tmp/tools; \
     echo "net.ipv4.ping_group_range = 0 2147483647" > /etc/sysctl.d/60-ping-group.conf; \
     echo "precedence ::ffff:0:0/96  100" >> /etc/gai.conf; \
     # labwc desktop for user lumia
-    install -d -o lumia -g lumia /home/lumia/.config/fuzzel; \
+    install -d -o lumia -g lumia /home/lumia/.config/fuzzel /home/lumia/.config/foot /home/lumia/.config/mako; \
     cp -r $T/gui/labwc $T/gui/waybar /home/lumia/.config/; \
     install -m 644 $T/gui/fuzzel.ini /home/lumia/.config/fuzzel/fuzzel.ini; \
+    install -m 644 $T/gui/foot.ini /home/lumia/.config/foot/foot.ini; \
+    install -m 644 $T/gui/mako.config /home/lumia/.config/mako/config; \
     chown -R lumia:lumia /home/lumia/.config; \
     install -d /etc/systemd/system/lumia-gui.service.d; \
     install -m 644 $T/gui/lumia-gui-dbus.conf /etc/systemd/system/lumia-gui.service.d/10-dbus-session.conf; \

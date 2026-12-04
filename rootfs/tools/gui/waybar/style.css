@@ -1,4 +1,4 @@
-* { font-family: "DejaVu Sans", "Font Awesome 6 Free"; font-size: 13px; }
+* { font-family: "DejaVu Sans", "Font Awesome 6 Free"; font-size: 16px; /* 12 pt */ }
 window#waybar { background: rgba(20,28,38,0.92); color: #e6e6e6; }
 #custom-apps { padding: 0 12px; background: #2f6fb0; }
 #taskbar button { padding: 0 8px; color: #cfcfcf; }
