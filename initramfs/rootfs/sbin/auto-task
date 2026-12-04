@@ -1,0 +1,28 @@
+#!/bin/sh
+# Autonomous Linux-side test task. Reads linux-action from the server; on
+# "test-usb" it runs a ping-based USB-link stability self-test, POSTs each result
+# back, then reboots to Windows so the Windows startup task can continue the loop.
+# Development-bench controller (HTTP listener), only when the kernel command
+# line carries lumia.ctl=http://HOST:PORT. Without it this script does nothing.
+base=$(sed -n 's/.*lumia\.ctl=\([^ ]*\).*/\1/p' /proc/cmdline)
+[ -n "$base" ] || exit 0
+post() { wget -q -T 5 -O- --post-data="$1" "$base/usb-selftest" >/dev/null 2>&1; }
+# Wait for nanokvm-net to bring the link up and write its config.
+n=0
+while [ ! -s /run/nanokvm-net.conf ] && [ $n -lt 30 ]; do sleep 2; n=$((n+1)); done
+. /run/nanokvm-net.conf 2>/dev/null
+action=$(wget -q -T 5 -O- "$base/linux-action" 2>/dev/null)
+[ "$action" = "test-usb" ] || exit 0
+peer="${ADDR%.*}.1"
+post "SELFTEST START peer=$peer addr=$ADDR"
+i=0
+while [ $i -lt 40 ]; do
+    i=$((i+1))
+    up=$(cut -d' ' -f1 /proc/uptime)
+    if ping -c1 -W2 "$peer" >/dev/null 2>&1; then res=OK; else res=FAIL; fi
+    post "check$i $res up=$up"
+    sleep 30
+done
+post "SELFTEST DONE"
+sleep 3
+reboot -f

@@ -1,0 +1,10 @@
+#!/bin/sh
+# The NanoKVM composite gadget exposes a mass-storage LUN. Binding usb-storage to
+# it generates bulk traffic that provokes the MSM8974 EHCI async-schedule wedge
+# (IAAD doorbell stuck). The rescue system never needs that LUN, so keep it unbound.
+while :; do
+    for d in /sys/bus/usb/drivers/usb-storage/1-*; do
+        [ -e "$d" ] && echo "${d##*/}" > /sys/bus/usb/drivers/usb-storage/unbind 2>/dev/null
+    done
+    sleep 2
+done

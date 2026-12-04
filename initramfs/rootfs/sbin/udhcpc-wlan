@@ -1,0 +1,20 @@
+#!/bin/sh
+case "$1" in
+ deconfig) ip addr flush dev "$interface" ;;
+ bound|renew)
+  ip addr flush dev "$interface"
+  ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up
+  ip route del default dev "$interface" 2>/dev/null
+  for gw in $router; do ip route add default via "$gw" dev "$interface"; break; done
+  : >/etc/resolv.conf
+  for server in $dns; do echo "nameserver $server" >>/etc/resolv.conf; done
+  echo "WLAN address: $ip on $interface" >/dev/console
+  # Only key-authenticated SSH, with password authentication disabled.
+  if [ -s /root/.ssh/authorized_keys ] && ! pidof dropbear >/dev/null; then
+   mkdir -p /etc/dropbear
+   [ -f /etc/dropbear/dropbear_ed25519_host_key ] || dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key
+   dropbear -s -j -k -p "$ip:22" -r /etc/dropbear/dropbear_ed25519_host_key
+  fi
+  ;;
+esac
+exit 0

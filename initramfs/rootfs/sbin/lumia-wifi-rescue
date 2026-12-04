@@ -1,0 +1,35 @@
+#!/bin/sh
+# lumia-wifi-rescue SSID - join a WPA2-PSK network from the rescue system.
+# Run on the tablet console. The passphrase is read without echo and kept only
+# in RAM (/run/wpa-rescue.conf, mode 600, gone on reboot). DHCP via
+# udhcpc-wlan, which also starts key-only dropbear on the WLAN address.
+export PATH=/bin:/sbin
+SSID=${1:?usage: lumia-wifi-rescue SSID}
+IF=$(cat /run/wlan-interface 2>/dev/null)
+[ -n "$IF" ] || for p in /sys/class/net/*; do [ -d "$p/wireless" ] && IF=${p##*/}; done
+[ -n "$IF" ] || { echo "no wireless interface (run /sbin/wlan-start first)"; exit 1; }
+printf 'Passphrase for "%s": ' "$SSID"
+stty -echo; read -r PASS; stty echo; echo
+[ ${#PASS} -ge 8 ] && [ ${#PASS} -le 63 ] || { echo "passphrase must be 8..63 characters"; exit 1; }
+case "$PASS" in *\"*|*\\*) echo "passphrase contains a quote or backslash; not supported by this helper"; exit 1;; esac
+umask 077
+cat > /run/wpa-rescue.conf <<EOF
+ctrl_interface=/run/wpa_supplicant
+network={
+    ssid="$SSID"
+    key_mgmt=WPA-PSK
+    psk="$PASS"
+}
+EOF
+unset PASS
+killall wpa_supplicant udhcpc 2>/dev/null; sleep 1
+ip link set "$IF" up
+wpa_supplicant -B -D nl80211 -i "$IF" -c /run/wpa-rescue.conf > /run/wpa.log 2>&1 || { echo "wpa_supplicant failed:"; cat /run/wpa.log; exit 1; }
+echo "associating..."
+n=0; while [ $n -lt 30 ]; do
+  st=$(wpa_cli -p /run/wpa_supplicant -i "$IF" status 2>/dev/null | sed -n 's/^wpa_state=//p')
+  [ "$st" = COMPLETED ] && break; sleep 1; n=$((n+1))
+done
+echo "wpa_state=$st"
+[ "$st" = COMPLETED ] || { echo "not associated (wrong passphrase or out of range?)"; exit 1; }
+udhcpc -i "$IF" -s /sbin/udhcpc-wlan -t 10 -T 3 -n -q && ip -4 addr show "$IF" | sed -n 's/ *inet \([0-9.]*\).*/WLAN IP: \1/p'

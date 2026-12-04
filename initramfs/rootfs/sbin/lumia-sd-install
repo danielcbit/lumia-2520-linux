@@ -1,0 +1,53 @@
+#!/bin/sh
+# lumia-sd-install URL_ROOTFS URL_MODULES [--wipe SECTORS]
+# Wipes the RX113 microSD (controller f98a4900.mmc), creates GPT:
+#   p1 FAT32 LUMIA-DATA 1 GiB (boot flags, logs), p2 ext4 lumia-root (rest),
+# streams the zstd rootfs tarball + kernel-modules tarball from the controller,
+# fixes /etc/resolv.conf/hostname/hosts, sets boot-once=sd. Never touches eMMC.
+set -eu
+export PATH=/sbin:/bin
+R=$1; M=$2; WIPE=${3:-}; EXPECT=${4:-}
+sd_dev() { # the microSD = block device under controller f98a4900.mmc (any mmcblkN)
+  for b in /sys/block/mmcblk*; do
+    case "$(readlink -f "$b/device")" in */f98a4900.mmc/*) echo "/dev/${b##*/}"; return 0;; esac
+  done; return 1; }
+DEV=$(sd_dev) || { echo "refusing: no microSD under f98a4900.mmc"; exit 1; }
+B=${DEV#/dev/}
+# The e2fsprogs/sfdisk/zstd/GNU tar bundle is not embedded in the kernel
+# (boot.efi caps zImage at 7 MiB); fetch it next to the payload if missing.
+[ -x /opt/tools/bin/mke2fs ] || { wget -q -O - "${R%/*}/sdinstall-tools.tgz" | tar -xzf - -C / ; }
+[ -x /opt/tools/bin/mke2fs ] || { echo "install tools missing"; exit 1; }
+# --wipe needs the card size in 512-byte sectors (cat /sys/block/mmcblkN/size)
+# as a second confirmation that this is the intended card.
+if [ "$WIPE" = --wipe ]; then
+  [ "$(cat /sys/block/$B/size)" = "$EXPECT" ] || { echo "refusing: $DEV has $(cat /sys/block/$B/size) sectors, --wipe was given '$EXPECT'"; exit 1; }
+fi
+grep -q "^$DEV" /proc/mounts && { echo "refusing: $DEV mounted"; exit 1; }
+if [ "$WIPE" = --wipe ]; then
+  echo "== partitioning $DEV"
+  /sbin/sfdisk --wipe always --wipe-partitions always $DEV <<EOF
+label: gpt
+${DEV}p1 : size=1GiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="LUMIA-DATA"
+${DEV}p2 : type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="lumia-root"
+EOF
+  partprobe $DEV 2>/dev/null || blockdev --rereadpt $DEV 2>/dev/null || true
+  sleep 2
+  /sbin/mkfs.fat -F 32 -n LUMIA-DATA ${DEV}p1
+  /sbin/mke2fs -t ext4 -F -L lumia-root ${DEV}p2
+fi
+mkdir -p /mnt/r /mnt/d
+mount -t ext4 ${DEV}p2 /mnt/r
+echo "== rootfs $R"
+wget -q -O - "$R" | /sbin/zstd -dc | /sbin/tar -x -p --numeric-owner --keep-directory-symlink -C /mnt/r
+echo "== modules $M"
+wget -q -O - "$M" | /sbin/zstd -dc | /sbin/tar -x -p --numeric-owner --keep-directory-symlink -C /mnt/r
+rm -f /mnt/r/etc/resolv.conf; ln -s ../run/systemd/resolve/stub-resolv.conf /mnt/r/etc/resolv.conf
+echo lumia2520 > /mnt/r/etc/hostname
+printf '127.0.0.1\tlocalhost\n127.0.1.1\tlumia2520\n::1\tlocalhost ip6-localhost ip6-loopback\n' > /mnt/r/etc/hosts
+: > /mnt/r/etc/machine-id
+cat /mnt/r/etc/lumia-build; ls /mnt/r/lib/modules
+sync; umount /mnt/r
+mount -t vfat ${DEV}p1 /mnt/d; mkdir -p /mnt/d/lumia
+echo sd > /mnt/d/lumia/boot-default; echo sd > /mnt/d/lumia/boot-once; echo 0 > /mnt/d/lumia/sd-tries
+sync; umount /mnt/d
+echo "LUMIA-SD-INSTALL-DONE"

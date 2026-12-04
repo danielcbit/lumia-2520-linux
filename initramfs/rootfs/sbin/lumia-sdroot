@@ -1,0 +1,54 @@
+#!/bin/sh
+# Decide rescue vs SD root. For SD: mounts the root read-only on /newroot and
+# returns 0 (PID 1 then execs switch_root). Non-zero: continue with rescue.
+export PATH=/bin:/sbin
+sd_dev() { # the microSD = block device under controller f98a4900.mmc (any mmcblkN)
+  for b in /sys/block/mmcblk*; do
+    case "$(readlink -f "$b/device")" in */f98a4900.mmc/*) echo "/dev/${b##*/}"; return 0;; esac
+  done; return 1; }
+log() { echo "LUMIA-SDROOT: $*" > /dev/kmsg; echo "LUMIA-SDROOT: $*" > /dev/console
+  # Persist the decision once LUMIA-DATA is mounted (keep the last 200 lines).
+  if [ -d /run/lumia-data/lumia ]; then L=/run/lumia-data/lumia/boot-log
+    echo "$(cut -d' ' -f1 /proc/uptime)s $(uname -r) $*" >> $L; tail -n 200 $L > $L.t && mv $L.t $L; fi; }
+EXPECT_SECTORS=124735488          # the RX113's 64 GB card (guard against other media)
+for c in $(cat /proc/cmdline); do case $c in lumia.root=*) FORCE=${c#lumia.root=};; esac; done
+# The microSD can enumerate late on a cold boot; wait up to 30 s (was 10 s).
+n=0; while ! DEV=$(sd_dev) && [ $n -lt 120 ]; do sleep 0.25; n=$((n+1)); done
+[ -n "$DEV" ] && [ -b "$DEV" ] || { log "no microSD under f98a4900.mmc -> rescue"; exit 1; }
+[ "$(cat /sys/block/${DEV#/dev/}/size)" = "$EXPECT_SECTORS" ] || { log "$DEV size mismatch -> rescue"; exit 1; }
+n=0; while [ ! -b ${DEV}p2 ] && [ $n -lt 40 ]; do sleep 0.25; n=$((n+1)); done
+DATA=$(findfs LABEL=LUMIA-DATA 2>/dev/null); ROOT=$(findfs LABEL=lumia-root 2>/dev/null)
+case "$DATA" in ${DEV}p*) ;; *) log "no LUMIA-DATA on SD -> rescue"; exit 1;; esac
+case "$ROOT" in ${DEV}p*) ;; *) log "no lumia-root on SD -> rescue"; exit 1;; esac
+mkdir -p /run/lumia-data
+mount -t vfat -o rw "$DATA" /run/lumia-data || { log "cannot mount LUMIA-DATA -> rescue"; exit 1; }
+F=/run/lumia-data/lumia; mkdir -p $F
+choice=$(cat $F/boot-default 2>/dev/null | tr -d '\r\n '); [ -n "$choice" ] || choice=rescue
+if [ -s $F/boot-once ]; then choice=$(tr -d '\r\n ' < $F/boot-once); rm -f $F/boot-once; ONCE=1; fi
+[ -n "$FORCE" ] && choice=$FORCE
+tries=$(cat $F/sd-tries 2>/dev/null | tr -cd 0-9); [ -n "$tries" ] || tries=0
+if [ "$choice" = sd ] && [ -z "$ONCE" ] && [ "$tries" -ge 3 ]; then
+  log "SD root failed $tries times without lumia-boot-ok -> rescue (reset with: lumia boot sd)"; choice=rescue
+fi
+if [ "$choice" != sd ]; then log "selected rescue (choice=$choice tries=$tries)"; sync; umount /run/lumia-data; exit 1; fi
+echo $((tries+1)) > $F/sd-tries
+date > $F/last-sd-attempt
+mkdir -p /newroot
+if ! mount -t ext4 -o ro "$ROOT" /newroot; then echo "mount $ROOT failed" > $F/sd-preflight.log; log "mount $ROOT failed -> rescue"; sync; umount /run/lumia-data; exit 1; fi
+# Preflight: prove the SD root's init actually executes (dynamic loader, libs,
+# symlinks) before PID 1 commits to switch_root; a failed exec there panics.
+{ echo "== $(cat /proc/uptime) root=$ROOT try=$((tries+1))"
+  ls -la /newroot/sbin/init /newroot/sbin /newroot/lib 2>&1
+  for d in dev proc sys run; do [ -d /newroot/$d ] || echo "MISSING /newroot/$d"; done
+  chroot /newroot /usr/lib/systemd/systemd --version 2>&1 | head -1; chroot /newroot test -x /sbin/init; echo "init_x_rc=$?"
+  chroot /newroot /bin/true; echo "true_rc=$?"
+} > $F/sd-preflight.log 2>&1
+if ! chroot /newroot /bin/true 2>/dev/null || ! chroot /newroot test -x /sbin/init; then
+  echo "PREFLIGHT FAILED" >> $F/sd-preflight.log; log "SD root preflight failed (see LUMIA-DATA/lumia/sd-preflight.log) -> rescue"
+  sync; umount /newroot; umount /run/lumia-data; exit 1
+fi
+for d in dev proc sys run; do [ -d /newroot/$d ] || { echo "MISSING /newroot/$d" >> $F/sd-preflight.log; sync; umount /newroot; umount /run/lumia-data; log "SD root lacks /$d -> rescue"; exit 1; }; done
+echo "PREFLIGHT OK" >> $F/sd-preflight.log
+log "switching to SD root $ROOT (try $((tries+1)), sd after ${n}x0.25s)"
+sync; umount /run/lumia-data
+exit 0   # /init (PID 1) moves the mounts and execs switch_root

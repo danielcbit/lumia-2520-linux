@@ -1,0 +1,47 @@
+#!/bin/sh
+export PATH=/bin:/sbin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /proc /sys /run /tmp
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devpts devpts /dev/pts
+# NanoKVM USB device must never autosuspend: remote-wakeup is unreliable here
+# and suspending the device kills both RNDIS data and the HID keyboard.
+for c in /sys/bus/usb/devices/*/power/control \
+         /sys/bus/platform/devices/f9a55000.usb/power/control \
+         /sys/class/phy/*/power/control; do echo on > "$c" 2>/dev/null; done
+# ---- SD-card root selection (ROADMAP-2026-11-30 §3). Flags live on the SD
+# card's FAT partition LUMIA-DATA:/lumia/: boot-default (sd|rescue),
+# boot-once (consumed), sd-tries (fallback counter, reset by the SD OS's
+# lumia-boot-ok.service). Any failure falls through to the rescue system.
+if /sbin/lumia-sdroot; then
+  for m in /dev /proc /sys; do mount --move $m /newroot$m; done
+  mkdir -p /newroot/run
+  exec switch_root -c /dev/console /newroot /sbin/init
+fi
+/sbin/usb-diag &
+exec </dev/console >/dev/console 2>&1
+printf '\n\nLUMIA2520 USERSPACE OK -- Debian armhf rescue initramfs\n'
+echo 'PID 1 is executing /init from RAM; Windows partitions are untouched.'
+uname -a
+echo '--- Debian package provenance ---'
+cat /etc/os-release
+busybox | head -n 2
+echo '--- Available block devices ---'
+cat /proc/partitions
+echo '--- Network interfaces ---'
+ip link
+ip link set lo up
+mkdir -p /run/wpa_supplicant
+/sbin/wlan-start &
+/sbin/nanokvm-net &
+/sbin/usb-recover &
+/sbin/auto-task &
+/sbin/usb-regmon &
+/sbin/usb-nomass &
+echo 'Rescue shell on console. Use reboot -f to return to Windows default.'
+while :; do
+  setsid cttyhack /bin/sh
+  sleep 1
+done

@@ -1,0 +1,38 @@
+#!/bin/sh
+# Capture the ci_hdrc/EHCI controller registers every 2s so we can see the exact
+# controller state at the moment transfers stall. Logs to a file; POSTs the tail
+# back to the server when the link is up (after a watchdog recovery the backlog
+# includes the hang window). EHCI op regs: base 0xf9a55000 + capoffset 0x100,
+# op = cap + CAPLENGTH. USBCMD=op+0 USBSTS=op+4 ASYNCLISTADDR=op+0x18 PORTSC=op+0x44.
+# Development-bench controller (HTTP listener), only when the kernel command
+# line carries lumia.ctl=http://HOST:PORT. Without it this script does nothing.
+base=$(sed -n 's/.*lumia\.ctl=\([^ ]*\).*/\1/p' /proc/cmdline)
+[ -n "$base" ] || exit 0
+LOG=/run/regmon.log
+n=0
+while :; do
+    cl=$(devmem 0xf9a55100 32 2>/dev/null)
+    cl=$((cl & 0xff))
+    op=$((0xf9a55100 + cl))
+    cmd=$(devmem $op 32 2>/dev/null)
+    sts=$(devmem $((op + 4)) 32 2>/dev/null)
+    asy=$(devmem $((op + 24)) 32 2>/dev/null)
+    psc=$(devmem $((op + 68)) 32 2>/dev/null)
+    dlc=$(devmem $((op + 132)) 32 2>/dev/null)
+    up=$(cut -d' ' -f1 /proc/uptime)
+    echo "up=$up CMD=$cmd STS=$sts ASYNC=$asy PORTSC=$psc DEVLC=$dlc" >> "$LOG"
+    n=$((n + 1))
+    if [ $((n % 15)) -eq 0 ]; then
+        mount -t debugfs none /sys/kernel/debug 2>/dev/null
+        {
+            echo "=== CLK up=$up ==="
+            grep -iE "usb|gcc_usb" /sys/kernel/debug/clk/clk_summary 2>/dev/null
+            echo "=== GENPD ==="
+            cat /sys/kernel/debug/pm_genpd/pm_genpd_summary 2>/dev/null | grep -iE "usb|cx|mx" 
+            echo "=== GLUE ==="
+            cat /sys/bus/platform/devices/f9a55000.usb/power/runtime_status 2>/dev/null
+        } >> "$LOG"
+        wget -q -T 4 -O- --post-data="$(tail -55 "$LOG")" "$base/usb-regmon" >/dev/null 2>&1
+    fi
+    sleep 2
+done

@@ -1,0 +1,68 @@
+#!/bin/sh
+export PATH=/bin:/sbin
+exec >>/run/wlan-bringup.log 2>&1
+echo 'LUMIA WLAN userspace start'
+# PMIC_GPIO_DV1 = PM8941 GPIO33 (one-based) = Linux GPIO 694, active-high WLAN
+# power enable (empirically confirmed 2026-11-29, WLAN-GPIO33-CONFIRMED.md).
+# The kernel probes SDC3 before this enable is asserted, so assert it high and
+# re-probe the WLAN SDIO host here. GPIO33 in/low -> CMD5 -110; high -> SDIO card.
+mount -t debugfs none /sys/kernel/debug 2>/dev/null
+echo 694 > /sys/class/gpio/export 2>/dev/null
+echo high > /sys/class/gpio/gpio694/direction 2>/dev/null
+echo "WLAN power enable GPIO694 value=$(cat /sys/class/gpio/gpio694/value 2>/dev/null)"
+sleep 1
+echo f9864900.mmc > /sys/bus/platform/drivers/sdhci_msm/unbind 2>/dev/null
+sleep 1
+echo f9864900.mmc > /sys/bus/platform/drivers/sdhci_msm/bind 2>/dev/null
+sleep 2
+iface=''
+for n in $(seq 1 45); do
+  for p in /sys/class/net/*; do
+    if [ -d "$p/wireless" ]; then iface=${p##*/}; break; fi
+  done
+  [ -n "$iface" ] && break
+  sleep 1
+done
+if [ -z "$iface" ]; then
+  echo 'No wireless interface after 45 seconds'
+  dmesg | grep -i -e mmc -e ath6 -e firmware
+  echo 'WLAN: no interface; automatic host diagnostics follow' >/dev/console
+  {
+   echo 'WLAN_AUTO_DIAG_BEGIN'
+   for h in /sys/class/mmc_host/*; do
+    echo "HOST $h $(readlink -f "$h/device")"
+    cat "$h"/device/uevent
+   done
+   mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+   echo '--- WLAN driver ---'
+   readlink /sys/bus/platform/devices/f9864900.mmc/driver
+   echo '--- WLAN SDIO functions ---'
+   ls /sys/bus/sdio/devices
+   echo '--- MMC/WLAN kernel log ---'
+   dmesg | grep -i -e f986 -e ath6 -e 'non-removable' -e 'mmc0:' -e 'mmc1:' -e 'mmc2:' | tail -25
+   echo '--- GPIO132 state ---'
+   grep -e 'pin 132 ' -e 'gpio-132 ' /sys/kernel/debug/pinctrl/*/pinmux-pins /sys/kernel/debug/pinctrl/*/pinconf-pins /sys/kernel/debug/gpio
+   echo '--- Bounded WLAN SDIO commands ---'
+   dmesg | grep RX113-SDIO
+   echo '--- WLAN regulators ---'
+   grep -e l10 -e l19 /sys/kernel/debug/regulator/regulator_summary
+   echo 'WLAN_AUTO_DIAG_END'
+  } >/run/wlan-auto-diag.txt 2>&1
+  cat /run/wlan-auto-diag.txt >/dev/console
+  exit 1
+fi
+echo "$iface" >/run/wlan-interface
+ip link set "$iface" up || exit 1
+# Credentials are never copied from Windows or embedded in the public image.
+if [ -s /etc/wpa_supplicant.conf ]; then
+  wpa_supplicant -B -D nl80211 -i "$iface" -c /etc/wpa_supplicant.conf > /run/wpa.log 2>&1 || exit 1
+  udhcpc -i "$iface" -s /sbin/udhcpc-wlan -t 10 -T 3 -b
+else
+  echo "WLAN: $iface ready; no network credentials configured" >/dev/console
+  wpa_supplicant -B -D nl80211 -i "$iface" -C /run/wpa_supplicant > /run/wpa.log 2>&1 || exit 1
+  wpa_cli -i "$iface" scan
+  sleep 5
+  wpa_cli -i "$iface" scan_results >/run/wlan-scan.txt
+  echo 'WLAN scan results:' >/dev/console
+  cat /run/wlan-scan.txt >/dev/console
+fi
