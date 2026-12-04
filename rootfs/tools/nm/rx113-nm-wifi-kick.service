@@ -1,0 +1,13 @@
+[Unit]
+Description=RX-113 Wi-Fi watchdog for NetworkManager (autoconnect kick, ath6kl firmware-wedge recovery)
+After=NetworkManager.service
+Requires=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/rx113-nm-wifi-kick
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,37 @@
+#!/bin/sh
+# Sipeed NanoKVM USB management link. The KVM gadget uses 10.223.155.1
+# (documented) or 10.250.161.1 (observed firmware); probe both, keep the
+# peer that answers. Never install a default route or DNS from this link.
+CONF=/run/nanokvm-net.conf
+: > "$CONF"
+n=0
+while [ $n -lt 45 ]; do
+    n=$((n + 1))
+    for p in /sys/class/net/*; do
+        dev=$(readlink -f "$p/device") || continue
+        [ -L "$dev/driver" ] || continue
+        case $(readlink "$dev/driver") in */rndis_host|*/cdc_ncm) ;; *) continue ;; esac
+        read -r vid < "${dev%/*}/idVendor" || continue
+        read -r pid < "${dev%/*}/idProduct" || continue
+        [ "$vid:$pid" = '3346:1009' ] || continue
+        # Keep the NanoKVM awake and allow it to remote-wake the bus.
+        echo on > "${dev%/*}/power/control" 2>/dev/null
+        echo enabled > "${dev%/*}/power/wakeup" 2>/dev/null
+        iface=${p##*/}
+        ip link set dev "$iface" up || continue
+        for cand in 10.223.155.100:10.223.155.1 10.250.161.100:10.250.161.1; do
+            addr=${cand%%:*}; peer=${cand##*:}
+            ip addr replace "$addr/24" dev "$iface" || continue
+            ping -c 1 -W 1 "$peer" >/dev/null 2>&1 || continue
+            echo "NanoKVM USB net: $iface at $addr/24 (peer $peer)" > /dev/kmsg
+            echo "IFACE=$iface ADDR=$addr" > "$CONF"
+            # Route off-link traffic (e.g. to the build server) via the KVM,
+            # which NATs usb0 -> LAN. Required for autonomous result reporting.
+            ip route replace default via "$peer" dev "$iface" metric 2000 2>/dev/null
+            # Keep traffic on the link so the bus never idles into suspend.
+            while :; do ping -c1 -W1 "$peer" >/dev/null 2>&1; sleep 1; done
+        done
+    done
+    sleep 1
+done
+echo 'NanoKVM USB net: no RNDIS/NCM link came up; enable Virtual Network on the KVM' > /dev/kmsg

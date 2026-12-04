@@ -1,0 +1,13 @@
+[Unit]
+Description=Lumia: mark SD-root boot good (reset fallback counter)
+After=ssh.service lumia-nanokvm-net.service
+Wants=ssh.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 20
+ExecStart=/usr/local/sbin/lumia-boot-ok
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

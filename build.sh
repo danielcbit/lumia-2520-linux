@@ -8,8 +8,9 @@
 #   ./build.sh kernel         zImage, DTB, modules    -> out/
 #   ./build.sh grub           GRUB arm-efi loader     -> out/boot.efi
 #   ./build.sh shim           Windows boot shim       -> out/bootproof-unsigned.efi
+#   ./build.sh rootfs         Debian 13 armhf rootfs  -> out/rootfs-*.tar.zst
 #   ./build.sh esp            files to copy to the tablet -> out/esp/
-#   ./build.sh all            initramfs kernel grub shim esp
+#   ./build.sh all            initramfs kernel grub shim rootfs esp
 #
 # Environment: AUTHORIZED_KEYS=<file> enables key-only SSH in the rescue
 # system and for root on the SD system. JOBS=<n> limits parallelism.
@@ -50,8 +51,9 @@ step() {
 	kernel)    builder bash /src/kernel/build.sh ;;
 	grub)      builder bash /src/boot/grub/build.sh ;;
 	shim)      builder bash /src/boot/shim/build.sh ;;
+	rootfs)    rootfs/build.sh ;;
 	esp)       esp ;;
-	all)       for s in initramfs kernel grub shim esp; do step "$s"; done ;;
+	all)       for s in initramfs kernel grub shim rootfs esp; do step "$s"; done ;;
 	*)         awk 'NR>1 && !/^#/{exit} NR>1{sub(/^# ?/,""); print}' "$0"; exit 1 ;;
 	esac
 }

@@ -1,0 +1,27 @@
+#!/bin/sh
+# rx113-nm-wifi-kick: Wi-Fi watchdog for NetworkManager on RX-113 (ath6kl).
+#  - NM autoconnect gives up when the first scans after boot miss the 5 GHz SSID: rescan + "nmcli c up".
+#  - The ath6kl firmware sometimes wedges (every scan fails: EBUSY / "scan aborted!", 0 BSS; also
+#    after modem activity). Bouncing wlan0 or restarting the supplicant does not help; the driver's
+#    own restart (ath6kl_core.rx113_recover, wdiag kernels) does. Rate-limited to once per 10 min.
+P=/sys/module/ath6kl_core/parameters/rx113_recover
+log() { echo "$*"; }
+state() { nmcli -t -g GENERAL.STATE dev show wlan0 2>/dev/null | cut -d' ' -f1; }
+conn() { nmcli -t -f NAME,TYPE,AUTOCONNECT c show | awk -F: '$2=="802-11-wireless" && $3=="yes"{print $1; exit}'; }
+bad=0; last_recover=0
+while :; do
+	if [ "$(state)" = 100 ]; then bad=0; sleep 20; continue; fi
+	bad=$((bad+1))
+	n=$(iw dev wlan0 scan 2>/dev/null | grep -c '^BSS')
+	if [ "${n:-0}" = 0 ] && [ $bad -ge 3 ] && [ -w "$P" ] && [ $(( $(date +%s) - last_recover )) -ge 600 ]; then
+		log "wlan0 down and scans return nothing (try $bad): ath6kl firmware restart"
+		echo 1 > "$P"; last_recover=$(date +%s); sleep 15
+		ip link set wlan0 up
+	fi
+	if [ $((bad % 2)) = 1 ]; then
+		C=$(conn)
+		[ -n "$C" ] && { nmcli dev wifi rescan >/dev/null 2>&1; sleep 4; timeout 50 nmcli -w 45 c up "$C" ifname wlan0 2>&1 | tail -1 | cut -c1-100; }
+	fi
+	[ "$(state)" = 100 ] && log "wlan0 connected (after $bad checks)"
+	sleep 10
+done

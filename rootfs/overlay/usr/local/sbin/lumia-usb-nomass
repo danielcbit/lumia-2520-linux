@@ -1,0 +1,9 @@
+#!/bin/sh
+# Keep usb-storage off the NanoKVM mass-storage LUN (EHCI IAAD wedge trigger),
+# for kernels where usb-storage is built in and cannot be blacklisted.
+while :; do
+  for d in /sys/bus/usb/drivers/usb-storage/1-*; do
+    [ -e "$d" ] && echo "${d##*/}" > /sys/bus/usb/drivers/usb-storage/unbind 2>/dev/null
+  done
+  sleep 2
+done

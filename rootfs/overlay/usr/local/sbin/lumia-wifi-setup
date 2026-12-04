@@ -1,0 +1,40 @@
+#!/bin/sh
+# lumia-wifi-setup SSID - add a WPA2/WPA3-PSK Wi-Fi network for NetworkManager.
+# Reads the passphrase without echo and writes it only into a root-only
+# NetworkManager keyfile (never on a command line).
+set -eu
+SSID=${1:?usage: lumia-wifi-setup SSID}
+case "$SSID" in */*|.*) echo "unsupported SSID for a keyfile name" >&2; exit 1;; esac
+printf 'Passphrase for "%s": ' "$SSID"
+stty -echo; read -r PASS; stty echo; echo
+[ ${#PASS} -ge 8 ] && [ ${#PASS} -le 63 ] || { echo "passphrase must be 8..63 characters" >&2; exit 1; }
+F=/etc/NetworkManager/system-connections/$SSID.nmconnection
+umask 077
+cat > "$F.new" <<EOF
+[connection]
+id=$SSID
+type=wifi
+interface-name=wlan0
+autoconnect=true
+
+[wifi]
+mode=infrastructure
+ssid=$SSID
+# directed probes: ath6kl's first passive scans often miss 5 GHz networks
+hidden=true
+powersave=2
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=$PASS
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=disabled
+EOF
+unset PASS
+chmod 600 "$F.new"; mv "$F.new" "$F"
+nmcli connection reload
+nmcli connection up "$SSID" || echo "stored; NetworkManager will retry (see: nmcli device status)"

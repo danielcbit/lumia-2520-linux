@@ -1,0 +1,12 @@
+[Unit]
+Description=Lumia: no USB autosuspend for the NanoKVM link
+DefaultDependencies=no
+After=systemd-udevd.service
+Before=lumia-nanokvm-net.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lumia-usb-nopm
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

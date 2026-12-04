@@ -1,0 +1,11 @@
+#!/bin/sh
+# Mark this SD-root boot as good: reset the initramfs fallback counter on the
+# SD card's LUMIA-DATA partition (see initramfs /init, sd-tries).
+dev=$(blkid -L LUMIA-DATA) || exit 0
+mkdir -p /run/lumia-data
+mount -t vfat -o rw "$dev" /run/lumia-data || exit 0
+mkdir -p /run/lumia-data/lumia
+echo 0 > /run/lumia-data/lumia/sd-tries
+date -u +%FT%TZ > /run/lumia-data/lumia/last-good-sd-boot
+echo "$(cut -d' ' -f1 /proc/uptime)s $(uname -r) boot-ok: SD root up, sd-tries reset" >> /run/lumia-data/lumia/boot-log
+sync; umount /run/lumia-data

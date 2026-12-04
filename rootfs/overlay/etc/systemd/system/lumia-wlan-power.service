@@ -1,0 +1,12 @@
+[Unit]
+Description=Lumia: WLAN power enable (GPIO694) + SDIO reprobe
+DefaultDependencies=no
+After=systemd-udevd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lumia-wlan-power
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

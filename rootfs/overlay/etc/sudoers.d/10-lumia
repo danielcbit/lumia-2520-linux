@@ -1,0 +1,3 @@
+# lumia (GUI user, no password set) gets full root via sudo without a password.
+# Anyone at the tablet desktop is effectively root. Remove this file to revoke.
+lumia ALL=(ALL:ALL) NOPASSWD: ALL

@@ -1,0 +1,7 @@
+#!/bin/sh
+# NanoKVM USB device must never autosuspend: remote-wakeup is unreliable and
+# suspending kills both the USB network link and the HID keyboard.
+for c in /sys/bus/usb/devices/*/power/control /sys/bus/platform/devices/f9a55000.usb/power/control /sys/class/phy/*/power/control; do
+  echo on > "$c" 2>/dev/null
+done
+exit 0

@@ -1,0 +1,13 @@
+[Unit]
+Description=Lumia: NanoKVM USB network (10.250.161.100 / 10.223.155.100)
+DefaultDependencies=no
+After=systemd-udevd.service
+Before=ssh.service
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/lumia-nanokvm-net
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

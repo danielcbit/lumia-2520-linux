@@ -1,0 +1,6 @@
+# The NanoKVM USB link is configured by lumia-nanokvm-net; keep networkd off it.
+[Match]
+Name=usb* enx*
+
+[Link]
+Unmanaged=yes

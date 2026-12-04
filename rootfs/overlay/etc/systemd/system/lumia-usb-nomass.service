@@ -1,0 +1,13 @@
+[Unit]
+Description=Lumia: keep usb-storage off the NanoKVM LUN
+DefaultDependencies=no
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/lumia-usb-nomass
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

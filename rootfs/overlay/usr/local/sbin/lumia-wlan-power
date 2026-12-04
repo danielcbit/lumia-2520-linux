@@ -1,0 +1,14 @@
+#!/bin/sh
+# PMIC_GPIO_DV1 = PM8941 GPIO33 = Linux GPIO 694, active-high WLAN power enable
+# (confirmed 2026-11-29). Assert it, then (re)probe the WLAN SDIO host so the
+# AR6004 enumerates. If ath6kl is a module, load it after the card is powered.
+mount -t debugfs none /sys/kernel/debug 2>/dev/null
+echo 694 > /sys/class/gpio/export 2>/dev/null
+echo high > /sys/class/gpio/gpio694/direction
+for n in /sys/class/net/*; do [ -d "$n/wireless" ] && { echo "lumia-wlan-power: ${n##*/} already present" > /dev/kmsg; exit 0; }; done
+sleep 1
+echo f9864900.mmc > /sys/bus/platform/drivers/sdhci_msm/unbind 2>/dev/null
+sleep 1
+echo f9864900.mmc > /sys/bus/platform/drivers/sdhci_msm/bind
+modprobe ath6kl_sdio 2>/dev/null
+exit 0
