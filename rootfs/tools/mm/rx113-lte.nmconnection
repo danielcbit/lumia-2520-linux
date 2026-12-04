@@ -1,0 +1,19 @@
+[connection]
+id=rx113-lte
+type=gsm
+autoconnect=true
+autoconnect-retries=0
+
+[gsm]
+apn=@APN@
+auto-config=false
+
+[ipv4]
+method=auto
+# Wi-Fi (100) stays preferred
+route-metric=700
+dns-priority=200
+
+[ipv6]
+# kernel built without IPv6
+method=disabled

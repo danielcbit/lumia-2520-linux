@@ -1,0 +1,204 @@
+#!/bin/sh
+# rx113-lte: LTE data supervisor for the Lumia 2520 (RX-113, MSM8974), run by
+# rx113-lte.service. It uses the recipe proven in M3 (docs/CELLULAR-BRINGUP.md):
+#   EFS/DPP/SSD block-ro + rmtfs -r (modem EFS writes stay in RAM)
+#   -> qcom_bam_dmux eth_mode=0 (raw-ip netdev) -> MSS start
+#   -> rx113-qmi-call (CTL raw-ip, WDS bind SIO 0x0E04, start network, holds the port)
+#   -> configure wwan0 from the state file, carrier DNS via resolvectl
+# Redial on network disconnect (helper exit 3). Full modem restart, with back-off,
+# when the QMI port or MSS dies. On SIGTERM: the A2-safe teardown (iface down,
+# wait for bam-dmux runtime suspend / pc 1->0, then stop the MSS, then rmtfs).
+# No voice, SMS or USSD. The helper only touches DMS mode, NAS reads, WDA/WDS data.
+#
+# MODE=helper: this script dials with rx113-qmi-call and configures wwan0.
+# MODE=mm (default): platform only (block-ro, rmtfs -r, bam-dmux, MSS + A2-safe teardown). The patched
+#   ModemManager (ID_MM_QMI_CTL_DATA_FORMAT / ID_MM_QMI_SIO_PORT udev props) dials and
+#   NetworkManager configures wwan0 (connection "rx113-lte"). See tools/mm/.
+#
+# Config: /etc/default/rx113-lte (MODE=, APN=, METRIC=, IFACE=, PORT=, NMCONN=)
+set -u
+MODE=mm; APN=; METRIC=700; IFACE=wwan0; PORT=3588; NMCONN=rx113-lte
+[ -r /etc/default/rx113-lte ] && . /etc/default/rx113-lte
+HELPER=/usr/local/sbin/rx113-qmi-call
+ST=/run/rx113-lte/call.env
+LINKS=/run/rx113-lte/parts
+PARTS="Modem_FS1 Modem_FS2 Modem_FSC Modem_FSG DPP SSD"
+BD=/sys/bus/platform/devices/fc880000.remoteproc:bam-dmux/power
+log() { echo "rx113-lte: $*"; }
+dev() { readlink -f "/dev/disk/by-partlabel/$1"; }
+hashes() { for p in $PARTS; do printf '%s=%s ' "$p" "$(sha256sum "$(dev $p)" | cut -c1-16)"; done; }
+
+RP=""; RPID=""; HPID=""; STOPPING=0; H0=""
+find_rp() {
+	modprobe qcom_q6v5_mss 2>/dev/null
+	for r in /sys/class/remoteproc/remoteproc*; do
+		case "$(readlink -f "$r/device" 2>/dev/null)" in *fc880000*) RP=$r ;; esac
+	done
+	[ -n "$RP" ] || { log "no MSS remoteproc"; exit 1; }
+}
+
+iface_down() {
+	ip route del default dev "$IFACE" 2>/dev/null
+	ip addr flush dev "$IFACE" 2>/dev/null
+	resolvectl revert "$IFACE" 2>/dev/null
+	ip link set "$IFACE" down 2>/dev/null
+}
+
+iface_up() {
+	. "$ST"
+	ip link set "$IFACE" down
+	[ -n "${MT:-}" ] && [ "$MT" != 0 ] && ip link set "$IFACE" mtu "$MT"
+	ip link set "$IFACE" up
+	ip addr flush dev "$IFACE"
+	ip addr add "$A4/$P4" dev "$IFACE"
+	if [ -n "${G4:-}" ] && [ "$G4" != 0.0.0.0 ]; then ip route replace default via "$G4" dev "$IFACE" metric "$METRIC"
+	else ip route replace default dev "$IFACE" metric "$METRIC"; fi
+	if command -v resolvectl >/dev/null; then
+		resolvectl dns "$IFACE" $DNS1 ${DNS2:-}; resolvectl domain "$IFACE" '~.'; resolvectl default-route "$IFACE" yes
+	fi
+	log "UP $IFACE $A4/$P4 gw $G4 mtu $MT dns $DNS1 ${DNS2:-} metric $METRIC"
+}
+
+mm_disconnect() {
+	[ "$MODE" = mm ] || return 0
+	# let NM/MM end the call cleanly before the A2 teardown pulls the port
+	timeout 25 nmcli -w 20 connection down "$NMCONN" >/dev/null 2>&1
+	for m in $(mmcli -L 2>/dev/null | grep -o '/Modem/[0-9]*' | cut -d/ -f3); do
+		timeout 20 mmcli -m "$m" --simple-disconnect >/dev/null 2>&1
+	done
+	log "mm: disconnected"
+}
+
+helper_stop() {
+	[ -n "$HPID" ] || return 0
+	kill -TERM "$HPID" 2>/dev/null
+	_w=0; while kill -0 "$HPID" 2>/dev/null && [ $_w -lt 25 ]; do sleep 1; _w=$((_w+1)); done
+	kill -9 "$HPID" 2>/dev/null; wait "$HPID" 2>/dev/null; HPID=""
+}
+
+mss_start() {
+	[ "$(cat "$RP/state")" = offline ] || { log "MSS not offline ($(cat "$RP/state")), stopping first"; mss_stop; }
+	if [ "$(cat /sys/module/qcom_bam_dmux/parameters/eth_mode 2>/dev/null)" != 0 ]; then
+		rmmod qcom_bam_dmux 2>/dev/null
+	fi
+	modprobe qcom_bam_dmux eth_mode=0 resync_delay_ms=3000
+	mkdir -p "$LINKS"
+	ln -sfn "$(dev Modem_FS1)" "$LINKS/modemst1"; ln -sfn "$(dev Modem_FS2)" "$LINKS/modemst2"
+	ln -sfn "$(dev Modem_FSC)" "$LINKS/fsc";      ln -sfn "$(dev Modem_FSG)" "$LINKS/fsg"
+	if [ -z "$RPID" ] || ! kill -0 "$RPID" 2>/dev/null; then
+		rmtfs -r -P -o "$LINKS" > /run/rx113-lte/rmtfs.log 2>&1 & RPID=$!
+		_w=0; while [ $_w -lt 40 ] && ! qrtr-lookup 2>/dev/null | awk '$1==14' | grep -q .; do sleep 0.5; _w=$((_w+1)); done
+		log "rmtfs -r pid $RPID"
+	fi
+	echo disabled > "$RP/recovery"
+	timeout 90 sh -c "echo start > '$RP/state'"
+	_q=0; while [ ! -e /dev/wwan0qmi0 ] && [ $_q -lt 60 ]; do sleep 1; _q=$((_q+1)); done
+	log "MSS $(cat "$RP/state"), QMI port $([ -e /dev/wwan0qmi0 ] && echo present || echo MISSING) after ${_q} s"
+	sleep 2
+	[ -e /dev/wwan0qmi0 ]
+}
+
+mss_stop() {
+	helper_stop
+	mm_disconnect
+	iface_down
+	# A2 must power-collapse before the MSS stops, or the next MPSS boot fails
+	if [ -d "$BD" ]; then
+		for n in /sys/class/net/*; do [ "$(cat "$n/type" 2>/dev/null)" = 519 ] && ip link set "${n##*/}" down 2>/dev/null; done
+		echo 1000 > "$BD/autosuspend_delay_ms" 2>/dev/null
+		_a=0; while [ "$(cat "$BD/runtime_status")" != suspended ] && [ $_a -lt 30 ]; do sleep 1; _a=$((_a+1)); done
+		sleep 2
+		log "a2: bam-dmux $(cat "$BD/runtime_status") after ${_a} s"
+	fi
+	[ "$(cat "$RP/state")" = offline ] || timeout 30 sh -c "echo stop > '$RP/state'"
+	log "MSS $(cat "$RP/state")"
+}
+
+shutdown_all() {
+	STOPPING=1
+	trap '' TERM INT
+	log "stopping"
+	mss_stop
+	if [ -n "$RPID" ]; then kill "$RPID" 2>/dev/null; sleep 1; kill -9 "$RPID" 2>/dev/null; fi
+	rm -rf "$LINKS" "$ST"
+	H1=$(hashes)
+	if [ -n "$H0" ] && [ "$H0" != "$H1" ]; then log "WARNING: a modem partition changed: $H0 -> $H1"; else log "partitions unchanged"; fi
+	exit 0
+}
+trap shutdown_all TERM INT
+
+# ---------------------------------------------------------------- main
+mkdir -p /run/rx113-lte
+find_rp
+for p in $PARTS; do blockdev --setro "$(dev $p)"; done
+H0=$(hashes)
+[ "$MODE" = mm ] || [ -x "$HELPER" ] || { log "missing $HELPER"; exit 1; }
+[ "$MODE" = mm ] || [ -n "$APN" ] || { log "MODE=helper needs APN= in /etc/default/rx113-lte"; exit 1; }
+if [ "$MODE" != mm ] && systemctl is-active -q ModemManager; then
+	log "MODE=helper but ModemManager is running: refusing (both would own /dev/wwan0qmi0)"; exit 1
+fi
+log "mode $MODE"
+
+if [ "$MODE" = mm ]; then
+	fails=0
+	while [ $STOPPING = 0 ]; do
+		if [ ! -e /dev/wwan0qmi0 ] || [ "$(cat "$RP/state")" != running ]; then
+			[ -n "$RPID" ] && log "QMI port / MSS gone ($(cat "$RP/state")): restarting the modem"
+			mss_stop
+			if ! mss_start; then
+				fails=$((fails+1)); mss_stop
+				_b=$((30 * fails)); [ $_b -gt 600 ] && _b=600
+				log "modem start failed ($fails), retry in ${_b} s"; sleep $_b & wait $!; continue
+			fi
+			fails=0
+			log "modem platform up; ModemManager/NetworkManager own the call"
+			# MM does not pick up the qcom-soc ports on its own when they appear after its
+			# start (or when it is restarted with them present): request a scan until the
+			# modem object exists.
+			for _i in $(seq 1 12); do
+				mmcli -L 2>/dev/null | grep -q /Modem/ && { log "mm: modem object present"; break; }
+				mmcli -S >/dev/null 2>&1; sleep 5
+			done
+		fi
+		sleep 5 & wait $!
+	done
+	exit 0
+fi
+
+fails=0
+while [ $STOPPING = 0 ]; do
+	if [ ! -e /dev/wwan0qmi0 ] || [ "$(cat "$RP/state")" != running ]; then
+		if ! mss_start; then
+			fails=$((fails+1)); mss_stop
+			_b=$((30 * fails)); [ $_b -gt 600 ] && _b=600
+			log "modem start failed ($fails), retry in ${_b} s"; sleep $_b & wait $!; continue
+		fi
+	fi
+	rm -f "$ST"
+	"$HELPER" -a "$APN" -p "$PORT" -s "$ST" 2>&1 | sed -u 's/^/qmi| /' &
+	PP=$!
+	HPID=$(pgrep -n -f "$HELPER -a $APN")
+	_w=0; while [ ! -s "$ST" ] && [ $_w -lt 200 ] && pgrep -f "$HELPER -a $APN" >/dev/null; do sleep 1; _w=$((_w+1)); done
+	[ -s "$ST" ] && { iface_up; fails=0; }
+	# wait for the helper to exit (disconnect, port error, or our TERM). An MSS crash does not
+	# always remove /dev/wwan0qmi0 (recovery is disabled), so also watch the remoteproc state.
+	while pgrep -f "$HELPER -a $APN" >/dev/null; do
+		if [ "$(cat "$RP/state")" != running ]; then
+			log "MSS $(cat "$RP/state") while the call was up: stopping the helper"
+			helper_stop; break
+		fi
+		sleep 2 & wait $!
+	done
+	wait "$PP" 2>/dev/null   # never a bare wait: rmtfs is also our background job
+	HPID=""
+	iface_down
+	[ $STOPPING = 1 ] && break
+	if [ -e /dev/wwan0qmi0 ] && [ "$(cat "$RP/state")" = running ]; then
+		fails=$((fails+1)); _b=$((10 * fails)); [ $_b -gt 300 ] && _b=300
+		log "call ended, redial in ${_b} s"; sleep $_b & wait $!
+		[ $fails -ge 5 ] && { log "5 failed redials: restarting the modem"; mss_stop; fails=0; }
+	else
+		log "QMI port / MSS gone ($(cat "$RP/state")): restarting the modem"
+		mss_stop; sleep 10 & wait $!
+	fi
+done

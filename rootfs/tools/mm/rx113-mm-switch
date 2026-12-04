@@ -1,0 +1,111 @@
+#!/bin/sh
+# rx113-mm-switch mm|helper
+#   mm:     patched ModemManager dials, NetworkManager connection "rx113-lte" configures wwan0.
+#           rx113-lte.service keeps the platform (block-ro, rmtfs -r, bam-dmux, MSS, A2-safe stop).
+#           Auto-rollback to helper if wwan0 has no working data within 240 s.
+#   helper: previous setup: rx113-qmi-call dials, ModemManager masked, NM leaves wwan* alone.
+# Run detached; log /root/mm-switch.log. Redacts 14+ digit IDs.
+set -u
+LOG=/root/mm-switch.log
+exec >>"$LOG" 2>&1
+log() { echo "$(date -u +%FT%TZ) $*"; }
+SRC=/usr/local/share/rx113-mm
+DEF=/etc/default/rx113-lte
+NMD=/etc/NetworkManager/conf.d
+KEY=/etc/NetworkManager/system-connections/rx113-lte.nmconnection
+red() { sed -E 's/[0-9]{14,}/<id>/g'; }
+
+set_mode() { sed -i "s/^MODE=.*/MODE=$1/" "$DEF"; grep -q '^MODE=' "$DEF" || echo "MODE=$1" >> "$DEF"; }
+
+data_ok() {
+	ip -4 -br addr show wwan0 | grep -q '[0-9]\.[0-9]' || return 1
+	ping -c 3 -W 5 -I wwan0 1.1.1.1 >/dev/null 2>&1 || return 1
+	return 0
+}
+
+to_helper() {
+	log "-> helper: $1"
+	timeout 25 nmcli -w 20 connection down rx113-lte >/dev/null 2>&1
+	[ -f "$KEY" ] && sed -i 's/^autoconnect=true/autoconnect=false/' "$KEY"
+	systemctl stop rx113-lte
+	systemctl stop ModemManager; systemctl disable ModemManager 2>/dev/null; systemctl mask ModemManager
+	set_mode helper
+	[ -f "$NMD/10-rx113.conf.mm-disabled" ] && mv "$NMD/10-rx113.conf.mm-disabled" "$NMD/10-rx113.conf"
+	rm -f "$NMD/20-rx113-mm.conf"
+	nmcli general reload conf 2>/dev/null; nmcli connection reload
+	systemctl start rx113-lte
+	for i in $(seq 1 30); do data_ok && break; sleep 5; done
+	log "helper mode: wwan0 $(ip -4 -br addr show wwan0 | awk '{print $3}') data=$(data_ok && echo OK || echo FAIL)"
+}
+
+case "${1:-}" in
+helper) to_helper "requested"; echo RESULT=HELPER; exit 0 ;;
+mm) ;;
+*) echo "usage: $0 mm|helper"; exit 2 ;;
+esac
+
+log "-> mm: start"
+V=$(dpkg-query -W -f '${Version}' modemmanager)
+case "$V" in *rx113*) log "modemmanager $V" ;; *) log "unpatched modemmanager $V"; echo RESULT=NOPATCH; exit 1 ;; esac
+
+# 1. platform down (A2-safe), files in place
+systemctl stop rx113-lte
+install -m 644 "$SRC/78-rx113-mm.rules" /etc/udev/rules.d/78-rx113-mm.rules
+udevadm control --reload
+mkdir -p /etc/systemd/system/ModemManager.service.d
+cat > /etc/systemd/system/ModemManager.service.d/20-rx113.conf <<'EOF'
+[Service]
+# QMI over /dev/wwan0qmi0 only: do not also probe the modem's QRTR node
+ExecStart=
+ExecStart=/usr/sbin/ModemManager --test-no-qrtr --log-level=INFO
+EOF
+[ -f "$KEY" ] || { echo "no $KEY: run lumia-lte-setup APN first"; echo RESULT=NOAPN; exit 1; }
+sed -i 's/^autoconnect=false/autoconnect=true/' "$KEY"
+install -m 644 "$SRC/20-rx113-mm.conf" "$NMD/20-rx113-mm.conf"
+[ -f "$NMD/10-rx113.conf" ] && mv "$NMD/10-rx113.conf" "$NMD/10-rx113.conf.mm-disabled"
+set_mode mm
+systemctl daemon-reload
+
+# 2. MM first, then the modem platform (MM hotplugs the QMI port)
+systemctl unmask ModemManager; systemctl enable ModemManager
+systemctl start ModemManager; sleep 3
+mmcli -G DEBUG >/dev/null 2>&1
+nmcli general reload conf; nmcli connection reload
+systemctl start rx113-lte
+T0=$(date +%s)
+
+# 3. wait for NM/MM to bring the call up
+OK=0; KICKED=0
+for i in $(seq 1 96); do
+	if data_ok; then OK=1; break; fi
+	M=$(mmcli -L 2>/dev/null | grep -o '/Modem/[0-9]*' | cut -d/ -f3 | head -1)
+	ST=$( [ -n "$M" ] && mmcli -m "$M" 2>/dev/null | sed -n 's/.*  state: //p' | head -1 | sed 's/\x1b\[[0-9;]*m//g' )
+	[ $((i % 6)) = 0 ] && log "t=$((i*5))s modem=${M:--} state=${ST:--} nm=$(nmcli -t -g GENERAL.STATE c show rx113-lte 2>/dev/null)"
+	if [ "$ST" = registered ] && [ $KICKED -lt 3 ] && [ $((i % 12)) = 6 ]; then
+		KICKED=$((KICKED+1))
+		if [ -n "${PRECONNECT:-}" ]; then log "preconnect: $PRECONNECT"; timeout 40 sh -c "$PRECONNECT" 2>&1 | sed -E 's/[0-9]{14,}/<id>/g' | tail -6; fi
+		log "kick $KICKED: nmcli c up rx113-lte"
+		timeout 100 nmcli -w 90 connection up rx113-lte 2>&1 | tail -1 | cut -c1-160
+	fi
+	sleep 5
+done
+log "after $(( $(date +%s) - T0 )) s: OK=$OK"
+mmcli -L 2>&1 | red
+M=$(mmcli -L 2>/dev/null | grep -o '/Modem/[0-9]*' | cut -d/ -f3 | head -1)
+[ -n "$M" ] && mmcli -m "$M" 2>&1 | grep -E 'state|power|access tech|signal|operator name|registration|primary port|ports|bearer' | red
+B=$(mmcli -m "${M:-0}" 2>/dev/null | grep -o '/Bearer/[0-9]*' | cut -d/ -f3 | head -1)
+[ -n "$B" ] && mmcli -b "$B" 2>&1 | grep -E 'connected|interface|address|prefix|gateway|dns|mtu|apn' | red
+nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device
+ip -4 -br addr show wwan0; ip route | grep default
+journalctl -u ModemManager -b --since "-6 min" --no-pager | grep -i -E 'CTL_DATA|SIO|data format|Reopening device|binding|bind|raw-ip|802-3|error|fail|warn|reprob|state changed|connected|controllable' | red | cut -c16-230 | tail -40
+mmcli -G INFO >/dev/null 2>&1
+
+if [ $OK = 1 ]; then
+	log "data: ping $(ping -c 5 -W 5 -I wwan0 1.1.1.1 | tail -1)"
+	log "data: https $(curl -s -o /dev/null -w '%{http_code} %{remote_ip}' --interface wwan0 --max-time 20 https://www.google.com/generate_204)"
+	log "data: egress $(curl -s --interface wwan0 --max-time 20 https://ipinfo.io/country)"
+	log "data: 5MB $(curl -s -o /dev/null -w '%{speed_download}' --interface wwan0 --max-time 60 https://speed.cloudflare.com/__down?bytes=5000000) B/s"
+	echo RESULT=MM_OK; exit 0
+fi
+to_helper "no working wwan0 data in mm mode"
+echo RESULT=ROLLBACK; exit 1

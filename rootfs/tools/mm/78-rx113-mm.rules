@@ -1,0 +1,16 @@
+# RX113 (MSM8974): patched ModemManager (0002-rx113-qmi-ctl-data-format-and-sio-bind.patch)
+# - set the link layer only via QMI CTL Set Data Format (raw-ip); WDA Set Data Format leaves
+#   RX dead (802-3) or crashes the modem (raw-ip) on this firmware
+# - WDS Bind Data Port to SIO 0x0E04 (a2-mux-rmnet0, same as Windows QBI); unbound calls pass no data
+ACTION!="add|change|move|bind", GOTO="rx113_mm_end"
+SUBSYSTEM=="net", DRIVERS=="bam-dmux", ENV{ID_MM_QMI_CTL_DATA_FORMAT}="1", ENV{ID_MM_QMI_SIO_PORT}="0E04"
+# - open the QMI control port directly (no qmi-proxy) and CTL-Sync it, like rx113-qmi-call
+SUBSYSTEM=="wwan", KERNEL=="wwan[0-9]*qmi[0-9]*", ENV{ID_MM_QMI_DIRECT_OPEN}="1"
+# - THE call killer: WDS Get Current Settings with OPERATOR_RESERVED_PCO (mask bit 18) kills the PS
+#   data path at once and the MSS watchdog fires ("task starvation of ds/ps") seconds later. Proven in
+#   helper mode by replaying MM's requests one by one (docs/CELLULAR-BRINGUP.md, trials 7-11).
+#   Stock MM quirk, same as Qualcomm MPL200 / SimTech SIM7100E.
+SUBSYSTEM=="wwan", KERNEL=="wwan[0-9]*qmi[0-9]*", ENV{ID_MM_QMI_PCO_DISABLED}="1"
+# - never probe/use the SMD AT channels (the working helper path never touches them)
+SUBSYSTEM=="wwan", KERNEL=="wwan[0-9]*at[0-9]*", ENV{ID_MM_PORT_IGNORE}="1"
+LABEL="rx113_mm_end"

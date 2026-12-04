@@ -1,0 +1,13 @@
+# /etc/default/rx113-lte
+# MODE=mm (default): the patched ModemManager dials and the NetworkManager
+#   connection $NMCONN configures wwan0 (create it with: lumia-lte-setup APN).
+# MODE=helper: rx113-qmi-call dials APN itself (ModemManager must be masked;
+#   switch with rx113-mm-switch helper).
+MODE=mm
+NMCONN=rx113-lte
+APN=
+# default-route metric for wwan0 (Wi-Fi uses 100-600, so Wi-Fi stays preferred)
+METRIC=700
+IFACE=wwan0
+# WDS bind data port: SIO 0x0E04 = libqmi a2-mux-rmnet0
+PORT=3588

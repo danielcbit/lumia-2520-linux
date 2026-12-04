@@ -1,0 +1,16 @@
+#!/bin/sh
+# lumia-lte-setup APN - create the NetworkManager LTE connection "rx113-lte"
+# (ModemManager dials, wwan0 route metric 700 so Wi-Fi stays preferred) and
+# start the modem platform service. Needs the modem firmware installed under
+# /usr/lib/firmware/qcom/msm8974/nokia/rx113 (firmware/fetch-firmware.sh).
+set -eu
+APN=${1:?usage: lumia-lte-setup APN}
+FW=/usr/lib/firmware/qcom/msm8974/nokia/rx113/modem.mdt
+[ -f "$FW" ] || { echo "modem firmware missing ($FW)" >&2; exit 1; }
+K=/etc/NetworkManager/system-connections/rx113-lte.nmconnection
+umask 077
+sed "s|@APN@|$APN|" /usr/local/share/rx113-mm/rx113-lte.nmconnection > "$K"
+chmod 600 "$K"
+nmcli connection reload
+systemctl enable --now rx113-lte.service
+echo "rx113-lte created (APN $APN). Status: mmcli -L; nmcli device status; journalctl -u rx113-lte"

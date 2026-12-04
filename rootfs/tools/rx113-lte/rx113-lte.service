@@ -1,0 +1,23 @@
+[Unit]
+Description=RX-113 LTE modem platform (MSS + rmtfs -r + bam-dmux; dials in MODE=helper)
+Documentation=file:///root/docs/CELLULAR-BRINGUP.md
+After=systemd-resolved.service qrtr-ns.service network-pre.target
+Wants=systemd-resolved.service
+# ModemManager is masked in MODE=helper (the script refuses to dial if MM runs)
+Conflicts=rmtfs.service
+# MODE=mm: start after MM (it hotplugs the QMI port) and stop before it, so the
+# A2-safe teardown can end the call through MM first.
+After=ModemManager.service NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/rx113-lte
+# Only the supervisor gets SIGTERM: it must stop the helper and the MSS
+# (A2-safe order) before rmtfs goes away.
+KillMode=mixed
+TimeoutStopSec=120
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
