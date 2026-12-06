@@ -61,7 +61,7 @@ GRUB jumps into a raw zImage instead of calling the EFI stub. See
 
 | Path | Contents |
 |---|---|
-| `kernel/` | The `rx113-v1` patch series on Linux v7.3.7 (32 patches), `rx113_defconfig`, build script |
+| `kernel/` | The `rx113-v1` patch series on Linux v7.3.7 (33 patches), `rx113_defconfig`, build script |
 | `initramfs/` | Rescue initramfs scripts (SD root selection, Wi-Fi power-up, NanoKVM USB network) and its build script |
 | `boot/shim/` | Patches to [imbushuo/boot-shim](https://github.com/imbushuo/boot-shim) and the build script |
 | `boot/grub/` | GRUB 2.12 patch, embedded configuration, kernel command line |

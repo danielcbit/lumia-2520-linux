@@ -13,6 +13,11 @@ LTE modem (MSM8974 MSS).
   `mmc-pwrseq-simple` nor a regulator enable GPIO actually drives it. A
   userspace write does: `lumia-wlan-power.service` (SD system) and
   `/sbin/wlan-start` (rescue) set it high and re-probe the SDIO host.
+- **WBRC**: TLMM GPIO132 is the WLAN/BT reset control and must be an input
+  (high-Z; the board pulls it high). Driven low it holds the AR6004 in reset:
+  SDIO enumerates but BMI times out (`Unable to send get target info: -110`).
+  The DT sets `output-disable`, since a boot after Windows can inherit it as
+  an output driven low.
 - **Rails**: L10 (VDDIO 1.8 V) and L19 (3.3 V) need
   `regulator-allow-set-load` with the loads Windows votes (150 mA / 600 mA).
   In the RPM's low-power mode the bus works during BMI and then fails with
