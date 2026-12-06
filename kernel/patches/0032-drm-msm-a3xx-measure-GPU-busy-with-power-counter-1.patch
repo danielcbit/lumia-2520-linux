@@ -1,0 +1,59 @@
+From 1a860f77b4416495370d334aa1ac092d07603614 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Sun, 6 Dec 2026 19:21:42 +0000
+Subject: [PATCH 32/32] drm/msm/a3xx: measure GPU busy with power counter 1
+
+a3xx_gpu_busy() reads RBBM_PERFCTR_RBBM_1, but nothing programs
+RBBM_PERFCOUNTER1_SELECT, so the counter stays on its reset countable,
+RBBM_ALWAYS_ON. It advances at the core clock whether the GPU is busy or
+idle; simple_ondemand sees 100% load and never leaves the top OPP.
+
+Measured on an Adreno 330 (MSM8974) at 320 MHz over 1 s windows:
+
+                     idle desktop   es2gears
+  RBBM_PERFCTR_RBBM_1     100.0%     100.0%
+  RBBM_PERFCTR_PWR_1        0.0%      ~9.5%
+
+Read power counter 1 instead, which counts GPU busy cycles and is what
+kgsl uses for a3xx DCVS, and enable the power counters in hw_init rather
+than relying on the value the bootloader leaves in RBBM_RBBM_CTL.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+index f672abd5e..c3d137c0b 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -268,6 +268,12 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
+ 	/* Turn on performance counters: */
+ 	gpu_write(gpu, REG_A3XX_RBBM_PERFCTR_CTL, 0x01);
+ 
++	/*
++	 * Turn on the power counters. PWR_1 counts GPU busy cycles and
++	 * feeds devfreq (see a3xx_gpu_busy()).
++	 */
++	gpu_write(gpu, REG_A3XX_RBBM_RBBM_CTL, 0x00030000);
++
+ 	gpu_write(gpu, REG_A3XX_RBBM_INT_0_MASK, A3XX_INT0_MASK);
+ 
+ 	ret = adreno_hw_init(gpu);
+@@ -492,7 +498,12 @@ static u64 a3xx_gpu_busy(struct msm_gpu *gpu, unsigned long *out_sample_rate)
+ {
+ 	u64 busy_cycles;
+ 
+-	busy_cycles = gpu_read64(gpu, REG_A3XX_RBBM_PERFCTR_RBBM_1_LO);
++	/*
++	 * RBBM_PERFCTR_RBBM_1 is left on its reset countable, RBBM_ALWAYS_ON,
++	 * which makes the GPU look 100% busy and pins devfreq at the top OPP.
++	 * Power counter 1 counts busy cycles (kgsl uses it the same way).
++	 */
++	busy_cycles = gpu_read64(gpu, REG_A3XX_RBBM_PERFCTR_PWR_1_LO);
+ 	*out_sample_rate = clk_get_rate(gpu->core_clk);
+ 
+ 	return busy_cycles;
+-- 
+2.39.5
+
