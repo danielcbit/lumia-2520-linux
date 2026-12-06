@@ -18,7 +18,7 @@ ls out/debs/modemmanager_*rx113*_armhf.deb >/dev/null 2>&1 || { echo "no out/deb
 rm -rf "$CTX" && mkdir -p "$CTX"/{firmware,modules,keys,debs}
 cp -a rootfs/overlay rootfs/tools rootfs/Dockerfile "$CTX/"
 cp out/debs/*.deb "$CTX/debs/"
-zstd -dc "$MOD" | tar -xf - -C "$CTX/modules" --strip-components=2 lib/modules
+zstd -dc "$MOD" | tar -xf - -C "$CTX/modules" --strip-components=3 usr/lib/modules
 if [ -d firmware/out/ath6k ]; then cp -a firmware/out/ath6k "$CTX/firmware/"; else echo "WARNING: no WLAN firmware (firmware/out/ath6k)"; fi
 if [ -d firmware/out/qcom ]; then cp -a firmware/out/qcom "$CTX/firmware/"; else echo "WARNING: no modem firmware (firmware/out/qcom)"; fi
 [ -n "${AUTHORIZED_KEYS:-}" ] && install -m 600 "$AUTHORIZED_KEYS" "$CTX/keys/authorized_keys"

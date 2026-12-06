@@ -58,7 +58,10 @@ cp "$WORK/linux-out/.config" "$OUT/kernel-config"
 rm -rf "$WORK/modroot"
 "${MAKE[@]}" INSTALL_MOD_PATH="$WORK/modroot" INSTALL_MOD_STRIP=1 modules_install
 rm -f "$WORK/modroot/lib/modules/$rel/build" "$WORK/modroot/lib/modules/$rel/source"
-tar -C "$WORK/modroot" --owner=0 --group=0 --numeric-owner -cf - lib | zstd -q -19 -T0 -o "$OUT/modules-$rel.tar.zst" -f
+# Ship as usr/lib/modules: Debian is usrmerged (/lib -> usr/lib), and a tarball
+# rooted at lib/ replaces that symlink with a real directory when extracted onto /
+# (hides the dynamic loader; the SD root then fails to boot).
+tar -C "$WORK/modroot" --owner=0 --group=0 --numeric-owner --transform 's,^lib,usr/lib,' -cf - lib | zstd -q -19 -T0 -o "$OUT/modules-$rel.tar.zst" -f
 
 {
 	echo "kernel: $rel"
