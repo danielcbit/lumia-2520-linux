@@ -40,6 +40,10 @@ to the build machine, then:
 ./build.sh firmware --esd /path/to/install.esd
 ```
 
+For internal audio, add `--adsp /path/to/qcadsp8974.mbn`: the updated audio
+DSP firmware from your running Windows, not the recovery image's (see
+[AUDIO.md](AUDIO.md#firmware)).
+
 This downloads the AR6004 WLAN firmware from
 [qca/ath6kl-firmware](https://github.com/qca/ath6kl-firmware) (pinned commit
 and SHA-256), extracts `qcdsp1v28974.mbn` and `qcdsp28974.mbn` with wimlib,

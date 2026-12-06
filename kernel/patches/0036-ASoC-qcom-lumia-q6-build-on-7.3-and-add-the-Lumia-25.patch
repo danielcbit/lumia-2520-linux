@@ -1,0 +1,256 @@
+From 1e24f7e0b1c41332af2d0bfaa192b10f65d77f1e Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Sun, 6 Dec 2026 20:47:03 +0000
+Subject: [PATCH 36/37] ASoC: qcom: lumia-q6: build on 7.3 and add the Lumia
+ 2520 (RX-113)
+
+7.3 API: snd_kcontrol_chip() for the component of a control, snd_soc_card_to_dapm() for the card DAPM context.
+
+RX-113 board (nokia,rx113-q6-sndcard): no I2S amplifier. The two speakers are on the codec LINEOUT1 (left, RX3) and LINEOUT2 (right, RX5) behind an analog amplifier enabled by the extra GPIO in the RX-113 ACPI codec node (\\_SB.PM02 pin 0x500 = PM8841 MPP1). A "Speakers" DAPM widget drives that enable (speaker-enable-gpios), stays on at init and is muted by the headphone jack. EAR_OUT and SPK_OUT are unwired and disabled, otherwise they become endpoints and the codec refuses the LINEOUT DAC next to the EAR DAC.
+
+wcd9320: qcom,lineout-mask selects which LINEOUTs a stream drives (default all four).
+
+Verified by ear on the tablet: LINEOUT1/2 with MPP1 high play; MPP1 low, LINEOUT3/4 and SPK_OUT are silent.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/slimbus/wcd9320-core.c |   7 +-
+ sound/soc/qcom/lumia1520-q6.c  | 141 +++++++++++++++++++++++++++++----
+ 2 files changed, 131 insertions(+), 17 deletions(-)
+
+diff --git a/drivers/slimbus/wcd9320-core.c b/drivers/slimbus/wcd9320-core.c
+index c35c44ca8..dabe150f4 100644
+--- a/drivers/slimbus/wcd9320-core.c
++++ b/drivers/slimbus/wcd9320-core.c
+@@ -13095,7 +13095,7 @@ static const char * const wcd9320_dig_vol_what[5] = {
+ 
+ static struct wcd9320 *wcd9320_kc_wcd(struct snd_kcontrol *kc)
+ {
+-	return dev_get_drvdata(snd_soc_kcontrol_component(kc)->dev);
++	return dev_get_drvdata(((struct snd_soc_component *)snd_kcontrol_chip(kc))->dev);
+ }
+ 
+ static int wcd9320_hph_vol_get(struct snd_kcontrol *kc,
+@@ -14545,6 +14545,7 @@ static struct snd_soc_dai_driver wcd9320_dais[] = {
+ 
+ static int wcd9320_probe(struct slim_device *sdev)
+ {
++	u32 lo_mask;
+ 	struct device *dev = &sdev->dev;
+ 	struct wcd9320 *wcd;
+ 	struct wcd9320 *prev_ifd = NULL;
+@@ -14612,6 +14613,10 @@ static int wcd9320_probe(struct slim_device *sdev)
+ 	/* r188: the line outs at their minimum, all four selected */
+ 	wcd->lo_gain_field = WCD9320_LINE_GAIN_MIN;
+ 	wcd->lo_select = WCD9320_LINE_ALL;
++	/* Boards that wire only some LINEOUTs (RX-113: LINEOUT1/2) say so. */
++	if (!of_property_read_u32(dev->of_node, "qcom,lineout-mask", &lo_mask) &&
++	    lo_mask && lo_mask <= WCD9320_LINE_ALL)
++		wcd->lo_select = lo_mask;
+ 	INIT_DELAYED_WORK(&wcd->sampler, wcd9320_sampler_work);
+ 	/* r200: the HPF settle */
+ 	INIT_DELAYED_WORK(&wcd->cap_hpf_work, wcd9320_cap_hpf_work);
+diff --git a/sound/soc/qcom/lumia1520-q6.c b/sound/soc/qcom/lumia1520-q6.c
+index ae6af803a..69578b096 100644
+--- a/sound/soc/qcom/lumia1520-q6.c
++++ b/sound/soc/qcom/lumia1520-q6.c
+@@ -810,12 +810,103 @@ static const char * const lumia_q6_pins_off[] = {
+ 	"Handset Mic",	/* r197 */
+ };
+ 
+-static struct snd_soc_jack lumia_q6_jack;
++/*
++ * Nokia Lumia 2520 (RX-113): no I2S loudspeaker amplifier. The two speakers
++ * are on the codec's LINEOUT1 (left, RX3) and LINEOUT2 (right, RX5) through
++ * an analog amplifier whose enable is the extra GPIO in the RX-113 codec
++ * node (\_SB.ADSP.SLM1.ADCM.AUDD: \_SB.PM02 pin 0x500 = PM8841 MPP1, output).
++ * Heard on hardware: LINEOUT1/2 with the enable high; nothing with it low,
++ * on LINEOUT3/4, or on SPK_OUT.
++ *
++ * "Speakers" stays ON at init so plain playback is heard, and the headphone
++ * jack mutes it while headphones are in.
++ */
++static struct gpio_desc *rx113_spk_en;
++
++static int rx113_speakers_event(struct snd_soc_dapm_widget *w,
++				struct snd_kcontrol *k, int event)
++{
++	if (!rx113_spk_en)
++		return 0;
++	gpiod_set_value_cansleep(rx113_spk_en, SND_SOC_DAPM_EVENT_ON(event));
++	return 0;
++}
++
++static const struct snd_soc_dapm_widget rx113_q6_widgets[] = {
++	SND_SOC_DAPM_HP("Headphones", NULL),
++	SND_SOC_DAPM_SPK("Speakers", rx113_speakers_event),
++	SND_SOC_DAPM_MIC("Handset Mic", NULL),
++};
++
++static const struct snd_soc_dapm_route rx113_q6_routes[] = {
++	{ "Headphones", NULL, "HEADPHONE" },
++	{ "Speakers", NULL, "LO_OUT" },
++	{ "DMIC1", NULL, "Handset Mic" },
++};
++
++static const struct snd_kcontrol_new rx113_q6_controls[] = {
++	SOC_DAPM_PIN_SWITCH("Headphones"),
++	SOC_DAPM_PIN_SWITCH("Speakers"),
++	SOC_DAPM_PIN_SWITCH("Handset Mic"),
++};
++
++static const char * const rx113_q6_pins_off[] = {
++	"Headphones", "Handset Mic",
++};
++
++/*
++ * Codec outputs with nothing behind them on this board. Left unrouted they
++ * would be DAPM endpoints and power up with every stream, and the codec
++ * refuses a second output path (the EAR DAC would block the LINEOUT DAC).
++ */
++static const char * const rx113_q6_pins_nc[] = {
++	"EAR_OUT", "SPK_OUT",
++};
+ 
+ static struct snd_soc_jack_pin lumia_q6_jack_pins[] = {
+ 	{ .pin = "Headphones", .mask = SND_JACK_HEADPHONE },
+ };
+ 
++static struct snd_soc_jack_pin rx113_q6_jack_pins[] = {
++	{ .pin = "Headphones", .mask = SND_JACK_HEADPHONE },
++	{ .pin = "Speakers", .mask = SND_JACK_HEADPHONE, .invert = true },
++};
++
++struct lumia_q6_board {
++	const struct snd_soc_dapm_widget *widgets;
++	unsigned int num_widgets;
++	const struct snd_soc_dapm_route *routes;
++	unsigned int num_routes;
++	const struct snd_kcontrol_new *controls;
++	unsigned int num_controls;
++	const char * const *pins_off;
++	unsigned int num_pins_off;
++	struct snd_soc_jack_pin *jack_pins;
++	unsigned int num_jack_pins;
++	const char * const *pins_nc;
++	unsigned int num_pins_nc;
++};
++
++static const struct lumia_q6_board lumia1520_q6_board = {
++	lumia_q6_widgets, ARRAY_SIZE(lumia_q6_widgets),
++	lumia_q6_routes, ARRAY_SIZE(lumia_q6_routes),
++	lumia_q6_controls, ARRAY_SIZE(lumia_q6_controls),
++	lumia_q6_pins_off, ARRAY_SIZE(lumia_q6_pins_off),
++	lumia_q6_jack_pins, ARRAY_SIZE(lumia_q6_jack_pins),
++};
++
++static const struct lumia_q6_board rx113_q6_board = {
++	rx113_q6_widgets, ARRAY_SIZE(rx113_q6_widgets),
++	rx113_q6_routes, ARRAY_SIZE(rx113_q6_routes),
++	rx113_q6_controls, ARRAY_SIZE(rx113_q6_controls),
++	rx113_q6_pins_off, ARRAY_SIZE(rx113_q6_pins_off),
++	rx113_q6_jack_pins, ARRAY_SIZE(rx113_q6_jack_pins),
++	rx113_q6_pins_nc, ARRAY_SIZE(rx113_q6_pins_nc),
++};
++
++static struct snd_soc_jack lumia_q6_jack;
++
++
+ /* The first component on the card that takes a jack: the WCD9320. */
+ static struct snd_soc_component *lumia_q6_jack_codec(struct snd_soc_card *card)
+ {
+@@ -832,30 +923,38 @@ static struct snd_soc_component *lumia_q6_jack_codec(struct snd_soc_card *card)
+ 
+ static int lumia_q6_late_probe(struct snd_soc_card *card)
+ {
++	const struct lumia_q6_board *b;
+ 	struct snd_soc_component *codec;
+ 	unsigned int i;
+ 	int ret;
+ 
+ 	/* A card whose pins cannot be put OFF does not register. */
+-	for (i = 0; i < ARRAY_SIZE(lumia_q6_pins_off); i++) {
+-		ret = snd_soc_dapm_disable_pin(&card->dapm, lumia_q6_pins_off[i]);
++	b = of_device_get_match_data(card->dev);
++	for (i = 0; i < b->num_pins_off; i++) {
++		ret = snd_soc_dapm_disable_pin(snd_soc_card_to_dapm(card), b->pins_off[i]);
+ 		if (ret) {
+ 			dev_err(card->dev, "could not disable the %s pin: %d\n",
+-				lumia_q6_pins_off[i], ret);
++				b->pins_off[i], ret);
+ 			return ret;
+ 		}
+ 	}
+-	dev_info(card->dev,
+-		 "Headphones, Speaker, Earpiece, Lineout and Loudspeaker pins OFF at init -- nothing on the codec or the I2S amplifier powers until the jack or a pin switch turns one on\n");
+-	ret = snd_soc_dapm_sync(&card->dapm);
++	for (i = 0; i < b->num_pins_nc; i++) {
++		ret = snd_soc_dapm_disable_pin(snd_soc_card_to_dapm(card), b->pins_nc[i]);
++		if (ret) {
++			dev_err(card->dev, "could not disable unwired output %s: %d\n",
++				b->pins_nc[i], ret);
++			return ret;
++		}
++	}
++	dev_dbg(card->dev, "%u pin(s) OFF at init\n", b->num_pins_off);
++	ret = snd_soc_dapm_sync(snd_soc_card_to_dapm(card));
+ 	if (ret)
+ 		return ret;
+ 
+ 	/* r185: the jack. Optional -- without it the pin is manual, as r184. */
+ 	ret = snd_soc_card_jack_new_pins(card, "Headphone Jack",
+ 					 SND_JACK_HEADPHONE, &lumia_q6_jack,
+-					 lumia_q6_jack_pins,
+-					 ARRAY_SIZE(lumia_q6_jack_pins));
++					 b->jack_pins, b->num_jack_pins);
+ 	if (ret) {
+ 		dev_warn(card->dev, "no Headphone Jack (%d) -- the pin stays manual\n", ret);
+ 		return 0;
+@@ -876,6 +975,7 @@ static int lumia_q6_late_probe(struct snd_soc_card *card)
+ static int lumia_q6_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	const struct lumia_q6_board *b;
+ 	struct snd_soc_card *card;
+ 	int ret;
+ 
+@@ -891,12 +991,20 @@ static int lumia_q6_probe(struct platform_device *pdev)
+ 	 * Set BEFORE qcom_snd_parse_of(), which installs its generic jack
+ 	 * widgets only when the card has none of its own.
+ 	 */
+-	card->dapm_widgets = lumia_q6_widgets;
+-	card->num_dapm_widgets = ARRAY_SIZE(lumia_q6_widgets);
+-	card->dapm_routes = lumia_q6_routes;
+-	card->num_dapm_routes = ARRAY_SIZE(lumia_q6_routes);
+-	card->controls = lumia_q6_controls;
+-	card->num_controls = ARRAY_SIZE(lumia_q6_controls);
++	b = of_device_get_match_data(dev);
++	if (b == &rx113_q6_board) {
++		rx113_spk_en = devm_gpiod_get_optional(dev, "speaker-enable",
++						       GPIOD_OUT_LOW);
++		if (IS_ERR(rx113_spk_en))
++			return dev_err_probe(dev, PTR_ERR(rx113_spk_en),
++					     "speaker-enable GPIO\n");
++	}
++	card->dapm_widgets = b->widgets;
++	card->num_dapm_widgets = b->num_widgets;
++	card->dapm_routes = b->routes;
++	card->num_dapm_routes = b->num_routes;
++	card->controls = b->controls;
++	card->num_controls = b->num_controls;
+ 	card->late_probe = lumia_q6_late_probe;
+ 
+ 	/*
+@@ -921,7 +1029,8 @@ static int lumia_q6_probe(struct platform_device *pdev)
+ }
+ 
+ static const struct of_device_id lumia_q6_device_id[] = {
+-	{ .compatible = "nokia,lumia1520-q6-sndcard" },
++	{ .compatible = "nokia,lumia1520-q6-sndcard", .data = &lumia1520_q6_board },
++	{ .compatible = "nokia,rx113-q6-sndcard", .data = &rx113_q6_board },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(of, lumia_q6_device_id);
+-- 
+2.39.5
+

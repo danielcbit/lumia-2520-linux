@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Lumia 2520 internal-audio probe: play a tone on one codec output while
+recording the built-in mic, then report the 1 kHz level against silence.
+
+usage: lumia-audio-probe.py OUTPUT [--gain N] [--dig N] [--dbfs D] [--secs S]
+  OUTPUT: spk | ear | hph | lo | none (record only)
+Restores every control it touched.
+"""
+import argparse, math, os, struct, subprocess, sys, tempfile, time, wave
+
+CARD = "0"
+RATE = 48000
+
+OUTS = {
+    # output: (pin switch, analog gain control, digital volume control(s))
+    "spk": ("Speaker Switch", "Speaker Volume", ["RX7 Digital Volume"]),
+    "ear": ("Earpiece Switch", "Earpiece Volume", ["RX1 Digital Volume"]),
+    "hph": ("Headphones Switch", "HPHL Volume", ["RX1 Digital Volume", "RX2 Digital Volume"]),
+    "lo":  ("Lineout Switch", "Lineout Volume", ["RX3 Digital Volume", "RX5 Digital Volume"]),
+}
+
+
+def cget(name):
+    out = subprocess.run(["amixer", "-c", CARD, "cget", f"name={name}"],
+                         capture_output=True, text=True, check=True).stdout
+    for line in out.splitlines():
+        if line.strip().startswith(": values="):
+            return line.split("=", 1)[1]
+    raise RuntimeError(name)
+
+
+def cset(name, val):
+    subprocess.run(["amixer", "-c", CARD, "-q", "cset", f"name={name}", str(val)], check=True)
+
+
+def tone_wav(path, secs, dbfs, freq=1000.0):
+    amp = 32767 * 10 ** (dbfs / 20)
+    n = int(secs * RATE)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(RATE)
+        frames = bytearray()
+        for i in range(n):
+            # 0.5 s of silence, then the tone
+            v = int(amp * math.sin(2 * math.pi * freq * i / RATE)) if i >= RATE // 2 else 0
+            frames += struct.pack("<hh", v, v)
+        w.writeframes(bytes(frames))
+
+
+def goertzel_db(samples, freq):
+    k = 2 * math.cos(2 * math.pi * freq / RATE)
+    s1 = s2 = 0.0
+    for x in samples:
+        s0 = x + k * s1 - s2
+        s2, s1 = s1, s0
+    p = s1 * s1 + s2 * s2 - k * s1 * s2
+    n = len(samples)
+    return 10 * math.log10(max(p, 1e-9) / (n * n / 4) / 32768 ** 2)
+
+
+def analyse(path):
+    with wave.open(path) as w:
+        ch, sw = w.getnchannels(), w.getsampwidth()
+        raw = w.readframes(w.getnframes())
+    assert sw == 2
+    s = struct.unpack("<%dh" % (len(raw) // 2), raw)[::ch]
+    win = RATE // 4
+    res = []
+    for start in range(0, len(s) - win, win):
+        seg = s[start:start + win]
+        rms = math.sqrt(sum(x * x for x in seg) / win) or 1e-9
+        res.append((start / RATE, 20 * math.log10(rms / 32768), goertzel_db(seg, 1000.0)))
+    return res
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("output", choices=list(OUTS) + ["none"])
+    ap.add_argument("--gain", type=int, default=4)
+    ap.add_argument("--dig", type=int, default=64)
+    ap.add_argument("--dbfs", type=float, default=-20)
+    ap.add_argument("--secs", type=float, default=2.5)
+    ap.add_argument("--no-mic", action="store_true")
+    a = ap.parse_args()
+
+    touched = {}
+    def setc(n, v):
+        if n not in touched:
+            touched[n] = cget(n)
+        cset(n, v)
+
+    tmp = tempfile.mkdtemp(prefix="lumia-audio-")
+    play, rec = os.path.join(tmp, "tone.wav"), os.path.join(tmp, "mic.wav")
+    try:
+        if not a.no_mic:
+            setc("MultiMedia2 Mixer SLIMBUS_0_TX", "on")
+            setc("Handset Mic Switch", "on")
+        p_rec = None
+        if not a.no_mic:
+            p_rec = subprocess.Popen(["arecord", "-q", "-D", f"hw:{CARD},1", "-c", "1", "-r", str(RATE),
+                                      "-f", "S16_LE", "-d", str(int(a.secs + 2)), rec])
+            time.sleep(0.8)
+        if a.output != "none":
+            sw, gain, digs = OUTS[a.output]
+            setc("SLIMBUS_0_RX Audio Mixer MultiMedia1", "on")
+            setc(gain, a.gain)
+            for d in digs:
+                setc(d, a.dig)
+            setc(sw, "on")
+            tone_wav(play, a.secs, a.dbfs)
+            r = subprocess.run(["aplay", "-q", "-D", f"hw:{CARD},0", play], capture_output=True, text=True)
+            print(f"aplay rc={r.returncode} {r.stderr.strip()}")
+        if p_rec:
+            p_rec.wait(timeout=a.secs + 10)
+            res = analyse(rec)
+            print(" t(s)   rms(dBFS)  1kHz(dBFS)")
+            for t, rms, k in res:
+                print(f"{t:5.2f}   {rms:8.1f}   {k:8.1f}")
+            quiet = [k for t, _, k in res if t < 0.75]
+            loud = [k for t, _, k in res if 1.5 <= t <= 0.8 + a.secs]
+            if quiet and loud:
+                print(f"RESULT 1kHz silence {max(quiet):.1f} dBFS, tone {sorted(loud)[len(loud)//2]:.1f} dBFS, "
+                      f"contrast {sorted(loud)[len(loud)//2] - max(quiet):.1f} dB")
+    finally:
+        for n, v in reversed(list(touched.items())):
+            try:
+                cset(n, v)
+            except Exception as e:
+                print(f"restore {n} failed: {e}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

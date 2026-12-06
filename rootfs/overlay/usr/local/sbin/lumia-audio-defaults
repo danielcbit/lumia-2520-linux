@@ -1,0 +1,26 @@
+#!/bin/sh
+# Mixer defaults for the Lumia 2520 internal sound card (Lumia2520).
+# Run by udev when the card appears (80-lumia-audio.rules).
+#
+# There is no UCM profile: route the one playback front end (MultiMedia1)
+# to the codec over SLIMbus, and the built-in mic (DMIC1) to the capture
+# front end (MultiMedia2). DAPM powers the codec, the speaker amplifier
+# (PM8841 MPP1) and the mic only while a stream runs. The headphone jack
+# switches the speakers off and the headphones on.
+card=$(grep -l '^Lumia2520$' /proc/asound/card*/id 2>/dev/null | head -1)
+[ -n "$card" ] || exit 0
+c=${card#/proc/asound/card}; c=${c%/id}
+set_() { amixer -q -c "$c" cset name="$1" "$2" || echo "lumia-audio-defaults: $1 failed" >&2; }
+
+set_ 'SLIMBUS_0_RX Audio Mixer MultiMedia1' on
+set_ 'MultiMedia2 Mixer SLIMBUS_0_TX' on
+set_ 'RX3 Digital Volume' 84		# 0 dB (left speaker, LINEOUT1)
+set_ 'RX5 Digital Volume' 84		# 0 dB (right speaker, LINEOUT2)
+set_ 'Lineout Volume' 16		# 0..20, 20 loudest
+set_ 'RX1 Digital Volume' 84		# headphones
+set_ 'RX2 Digital Volume' 84
+set_ 'HPHL Volume' 12
+set_ 'HPHR Volume' 12
+set_ 'Speakers Switch' on
+set_ 'Handset Mic Switch' on
+exit 0

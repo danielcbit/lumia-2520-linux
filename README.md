@@ -24,7 +24,8 @@ Docker.
 | LTE | ✅ | Data through ModemManager + NetworkManager, raw IP over BAM-DMUX. No voice or SMS. |
 | Touchscreen | ❌ | No driver. |
 | Battery, charging | ❌ | No fuel gauge or charger driver. |
-| Audio, cameras, Bluetooth, sensors | ❌ | Not started. |
+| Audio | ✅ | Stereo speakers (WCD9320 over SLIMbus, QDSP6), headphone-jack detection. Mic and headphones untested; no PipeWire yet. Needs the updated ADSP firmware from your Windows. See [docs/AUDIO.md](docs/AUDIO.md). |
+| Cameras, Bluetooth, sensors | ❌ | Not started. |
 | Suspend | ❔ | Untested. |
 
 Tested on one RX-113 (modem firmware M8974A-AAAANAZM-1.0.26020).
@@ -61,7 +62,7 @@ GRUB jumps into a raw zImage instead of calling the EFI stub. See
 
 | Path | Contents |
 |---|---|
-| `kernel/` | The `rx113-v1` patch series on Linux v7.3.7 (33 patches), `rx113_defconfig`, build script |
+| `kernel/` | The `rx113-v1` patch series on Linux v7.3.7 (37 patches), `rx113_defconfig`, build script |
 | `initramfs/` | Rescue initramfs scripts (SD root selection, Wi-Fi power-up, NanoKVM USB network) and its build script |
 | `boot/shim/` | Patches to [imbushuo/boot-shim](https://github.com/imbushuo/boot-shim) and the build script |
 | `boot/grub/` | GRUB 2.12 patch, embedded configuration, kernel command line |

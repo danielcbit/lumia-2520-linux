@@ -7,20 +7,29 @@
 #   firmware/fetch-firmware.sh --esd install.esd   # Windows recovery image (WIM)
 #   firmware/fetch-firmware.sh --dir DIR           # DIR has qcdsp1v28974.mbn + qcdsp28974.mbn
 #   firmware/fetch-firmware.sh --wlan-only         # AR6004 WLAN firmware only
+#   ... --adsp qcadsp8974.mbn                        # also the audio DSP (ADSP)
 #
 # Where install.esd comes from: the tablet's NTFS recovery partition,
 # \RecoveryImage\install.esd (readable from Linux or WinRE even when C: is
 # BitLocker-encrypted). Needs: bash, curl, python3, and wimlib-imagex for --esd
 # (Debian: wimtools, Homebrew: wimlib).
+#
+# The audio DSP firmware must be the UPDATED qcadsp8974.mbn (Q6 build of
+# 2013-09-24) that Windows Update installs, from your running Windows:
+# C:\Windows\System32\DriverStore\FileRepository\qcadsp8974.inf_arm_*\qcadsp8974.mbn
+# The recovery image's factory copy (2013-08-22) is rejected by TrustZone
+# (remoteproc: "can't start rproc adsp: -5"). Pass it with --adsp, or put it
+# in --dir.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=$HERE/out
-ESD="" DIR="" WLAN_ONLY=0
+ESD="" DIR="" ADSP="" WLAN_ONLY=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--esd) ESD=$2; shift 2 ;;
 	--dir) DIR=$2; shift 2 ;;
 	--out) OUT=$2; shift 2 ;;
+	--adsp) ADSP=$2; shift 2 ;;
 	--wlan-only) WLAN_ONLY=1; shift ;;
 	*) sed -n '2,16p' "$0"; exit 1 ;;
 	esac
@@ -48,6 +57,26 @@ done
 curl -fsSL --retry 3 -o "$OUT/ath6k/LICENSE.qca_firmware" "$ATH6KL_URL/LICENSE.qca_firmware"
 check "$OUT/ath6k/AR6004" "$HERE/SHA256SUMS.ath6k" || { echo "AR6004 firmware hash mismatch" >&2; exit 1; }
 echo "   ok"
+
+# --- audio DSP (ADSP) -------------------------------------------------------
+ADSP_FACTORY=e6165a5911fe4e5827c1f7b997c5725c49c1f45084329496213d2dc95332552b
+[ -n "$ADSP" ] || { [ -n "$DIR" ] && ADSP=$(find "$DIR" -name qcadsp8974.mbn | head -n1); } || true
+if [ -n "$ADSP" ]; then
+	[ "$(sha256 "$ADSP")" != "$ADSP_FACTORY" ] || {
+		echo "$ADSP is the factory ADSP image, which TrustZone rejects;" \
+		     "use the updated one from your running Windows (see the header)" >&2; exit 1; }
+	A=$OUT/adsp
+	rm -rf "$A" && mkdir -p "$A"
+	echo "== splitting audio DSP firmware into $A"
+	python3 "$HERE/pil-split.py" "$ADSP" "$A" adsp
+	if check "$A" "$HERE/SHA256SUMS.rx113-adsp"; then
+		echo "   matches the tested firmware (Q6 build 2013-09-24)"
+	else
+		echo "   WARNING: differs from the tested ADSP firmware; it may still work" >&2
+	fi
+else
+	echo "== no qcadsp8974.mbn given (--adsp): internal audio will stay off"
+fi
 [ $WLAN_ONLY = 1 ] && exit 0
 
 # --- modem (MBA + MPSS) from the device's own Windows image ----------------

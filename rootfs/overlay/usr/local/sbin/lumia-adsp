@@ -1,0 +1,41 @@
+#!/bin/sh
+# Start the MSM8974 audio DSP (ADSP) once the root file system is up.
+#
+# The ADSP firmware (adsp.mdt/.bNN, split from the Windows driver set's
+# qcadsp8974.mbn) lives in /usr/lib/firmware on the SD root, not in the
+# boot initramfs, so the kernel's boot-time auto-start fails and leaves the
+# remoteproc offline. Starting it here also guarantees the ordering the
+# SLIMbus NGD driver needs: it only starts its controller on the ADSP's
+# "after power-up" event, which it must already be registered for.
+set -u
+log() { echo "lumia-adsp: $*"; }
+
+rp=
+for r in /sys/class/remoteproc/remoteproc*; do
+	[ "$(cat "$r/name" 2>/dev/null)" = adsp ] && rp=$r && break
+done
+[ -n "$rp" ] || { log "no adsp remoteproc"; exit 1; }
+[ -e /usr/lib/firmware/adsp.mdt ] || { log "no /usr/lib/firmware/adsp.mdt (see docs/AUDIO.md)"; exit 1; }
+
+slim_up() { ls /sys/bus/slimbus/devices/ 2>/dev/null | grep -q .; }
+
+state=$(cat "$rp/state")
+if [ "$state" = running ] && slim_up; then
+	log "already running, SLIMbus up"; exit 0
+fi
+if [ "$state" = running ]; then
+	# Booted before the NGD driver could see it: restart once.
+	log "running but SLIMbus down: restarting the ADSP"
+	echo stop > "$rp/state"
+	sleep 1
+fi
+echo start > "$rp/state" || { log "start failed"; exit 1; }
+log "started ($(cat "$rp/state"))"
+
+i=0
+while [ $i -lt 15 ]; do
+	slim_up && { log "SLIMbus up: $(ls /sys/bus/slimbus/devices | tr '\n' ' ')"; exit 0; }
+	sleep 1; i=$((i + 1))
+done
+log "SLIMbus did not come up within 15 s"
+exit 1

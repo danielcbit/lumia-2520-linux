@@ -83,8 +83,7 @@ impossible (no `cpu_die`).
 
 ## Not working
 
-Touchscreen (no driver), battery and charger, backlight, audio (WCD9320
-has no upstream driver), cameras, Bluetooth, sensors, display panel power
+Touchscreen (no driver), battery and charger, backlight, cameras, Bluetooth, sensors, display panel power
 management. Suspend is untested. The kernel is built without IPv6.
 
 ## Open items

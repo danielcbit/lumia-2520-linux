@@ -1,0 +1,12 @@
+[Unit]
+Description=Start the audio DSP (ADSP) for internal audio
+After=local-fs.target systemd-udevd.service
+Before=sound.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/lumia-adsp
+
+[Install]
+WantedBy=multi-user.target

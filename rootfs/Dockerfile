@@ -16,6 +16,7 @@ RUN sed -i 's/^Components: main$/Components: main non-free-firmware/' /etc/apt/s
       glmark2-es2-drm glmark2-es2-wayland labwc foot seatd xwayland \
       waybar fuzzel swaybg mako-notifier thunar gvfs mousepad libnotify-bin falkon \
       fonts-dejavu-core fonts-dejavu-mono fonts-font-awesome libglib2.0-bin adwaita-icon-theme xdg-utils \
+      alsa-utils \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 # Patched ModemManager (userspace/modemmanager), held so apt keeps it.
 COPY debs/ /tmp/debs/
@@ -31,7 +32,7 @@ COPY keys/ /tmp/keys/
 RUN set -e; T=/tmp/tools; \
     echo lumia2520 > /etc/hostname; \
     passwd -l root; \
-    useradd -m -s /bin/bash -G video,render,input,sudo lumia; passwd -d lumia >/dev/null; \
+    useradd -m -s /bin/bash -G video,render,input,audio,sudo lumia; passwd -d lumia >/dev/null; \
     if [ -s /tmp/keys/authorized_keys ]; then \
         install -d -m 700 /root/.ssh; install -m 600 /tmp/keys/authorized_keys /root/.ssh/authorized_keys; fi; \
     # LTE platform service and helper (raw-ip bam-dmux, rmtfs -r, MSS)
@@ -63,9 +64,9 @@ RUN set -e; T=/tmp/tools; \
     chown -R lumia:lumia /home/lumia/.config; \
     install -d /etc/systemd/system/lumia-gui.service.d; \
     install -m 644 $T/gui/lumia-gui-dbus.conf /etc/systemd/system/lumia-gui.service.d/10-dbus-session.conf; \
-    chmod 755 /usr/local/sbin/*; \
+    chmod 755 /usr/local/sbin/* /usr/local/bin/*; \
     systemctl enable lumia-usb-nopm.service lumia-nanokvm-net.service lumia-usb-nomass.service \
-        lumia-wlan-power.service lumia-boot-ok.service lumia-gui.service lumia-gpu-watchdog.service lumia-gpu-hangrd.service lumia-gpu-hangcheck.service lumia-gpu-idle-clamp.service seatd.service ssh.service \
+        lumia-wlan-power.service lumia-boot-ok.service lumia-gui.service lumia-gpu-watchdog.service lumia-gpu-hangrd.service lumia-gpu-hangcheck.service lumia-gpu-idle-clamp.service lumia-adsp.service seatd.service ssh.service \
         systemd-timesyncd.service systemd-networkd.service systemd-resolved.service \
         NetworkManager.service ModemManager.service rx113-lte.service rx113-nm-wifi-kick.service; \
     systemctl disable rmtfs.service tqftpserv.service wpa_supplicant.service 2>/dev/null || true; \

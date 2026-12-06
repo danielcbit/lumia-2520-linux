@@ -1,0 +1,2 @@
+# Lumia 2520 internal audio: apply the mixer defaults when the card appears.
+ACTION=="add", SUBSYSTEM=="sound", KERNEL=="controlC*", ATTRS{id}=="Lumia2520", RUN+="/usr/local/sbin/lumia-audio-defaults"

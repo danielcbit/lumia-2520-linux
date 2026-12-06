@@ -1,6 +1,6 @@
-# rx113-v1 + 4 (unreleased): Linux v7.3.7 + 33 patches for the Nokia Lumia 2520 (RX-113)
+# rx113-v1 + 8 (unreleased): Linux v7.3.7 + 37 patches for the Nokia Lumia 2520 (RX-113)
 base: v7.3.7 e1447e1265ee1fd287d6caa579bc766627ff8123
-tree: 7a61186a3161b4ec5fc3dbfc0c918bee7ab58f6e  (kernel.org tarball, i.e. without the export-ignored Documentation/.renames.txt)
+tree: b5c8d53a981863439a3f52787338d3b6e3e2d5bf  (kernel.org tarball, i.e. without the export-ignored Documentation/.renames.txt)
 
  1  6f23bef00 clk: qcom: mmcc-msm8974: add GENPD_FLAG_NO_STAY_ON
  2  b131c739a dt-bindings: iommu: qcom,iommu: document the MSM8974 IOMMUs
@@ -35,3 +35,7 @@ tree: 7a61186a3161b4ec5fc3dbfc0c918bee7ab58f6e  (kernel.org tarball, i.e. withou
 31  e9c0301e8 ARM: dts: qcom: msm8974-nokia-rx113: vote the GPU rail per OPP
 32  1a860f77b drm/msm/a3xx: measure GPU busy with power counter 1
 33  00db1b729 ARM: dts: qcom: msm8974-nokia-rx113: keep the WLAN WBRC line an input
+34  8d2fd7f2a [IMPORTED] slimbus: WCD9320 (Taiko) codec core
+35  5bf476c87 [IMPORTED] ASoC: qcom: Lumia 1520 QDSP6 sound card
+36  1e24f7e0b ASoC: qcom: lumia-q6: build on 7.3 and add the Lumia 2520 (RX-113)
+37  2db057f88 ARM: dts: qcom: msm8974-nokia-rx113: internal audio

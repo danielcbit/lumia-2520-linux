@@ -21,6 +21,7 @@ cp out/debs/*.deb "$CTX/debs/"
 zstd -dc "$MOD" | tar -xf - -C "$CTX/modules" --strip-components=3 usr/lib/modules
 if [ -d firmware/out/ath6k ]; then cp -a firmware/out/ath6k "$CTX/firmware/"; else echo "WARNING: no WLAN firmware (firmware/out/ath6k)"; fi
 if [ -d firmware/out/qcom ]; then cp -a firmware/out/qcom "$CTX/firmware/"; else echo "WARNING: no modem firmware (firmware/out/qcom)"; fi
+if [ -f firmware/out/adsp/adsp.mdt ]; then cp -a firmware/out/adsp/adsp.* "$CTX/firmware/"; else echo "WARNING: no audio DSP firmware (firmware/out/adsp)"; fi
 [ -n "${AUTHORIZED_KEYS:-}" ] && install -m 600 "$AUTHORIZED_KEYS" "$CTX/keys/authorized_keys"
 
 # rx113-qmi-call: static armhf binary, built with the cross compiler

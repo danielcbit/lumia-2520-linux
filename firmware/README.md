@@ -10,6 +10,7 @@ checksums of the versions this port was tested with. Everything lands in
 | AR6004 hw3.0 WLAN (`fw-5.bin` 3.5.0.349-1, `bdata.bin`), plus hw1.3 | `ath6k/AR6004/hw3.0/` | [qca/ath6kl-firmware](https://github.com/qca/ath6kl-firmware) @ `2e02576`, downloaded and hash-checked | Qualcomm Atheros, binary redistribution permitted (`LICENSE.qca_firmware`) |
 | Modem MBA | `qcom/msm8974/nokia/rx113/mba.b00` | your tablet: `qcdsp1v28974.mbn` | Microsoft/Nokia, not redistributable |
 | Modem MPSS | `qcom/msm8974/nokia/rx113/modem.mdt`, `modem.b00`-`b27` | your tablet: `qcdsp28974.mbn`, split with `pil-split.py` | Microsoft/Nokia, not redistributable |
+| Audio DSP (ADSP) | `adsp.mdt`, `adsp.b00`-`b12` | your tablet's running Windows: the **updated** `qcadsp8974.mbn` (`--adsp`); the recovery image's factory copy is rejected by TrustZone. See [docs/AUDIO.md](../docs/AUDIO.md#firmware) | Microsoft/Nokia, not redistributable |
 | Adreno 330 (`a330_pm4.fw`, `a330_pfp.fw`) | `qcom/` | Debian `firmware-qcom-soc` (installed in the rootfs) | linux-firmware |
 
 ## Getting the modem images
