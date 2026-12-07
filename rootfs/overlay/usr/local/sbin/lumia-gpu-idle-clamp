@@ -1,0 +1,8 @@
+#!/bin/sh
+# Drop the Adreno 330 clock to its lowest OPP (27 MHz) 1 ms after the GPU goes
+# idle, restoring the previous OPP on the next job (drm/msm devfreq idle_clamp).
+# The GPU stays powered (runtime PM pinned on, see 80-lumia-gpu-pm.rules).
+F=/sys/kernel/debug/dri/fdb00000.gpu/devfreq/idle_clamp
+for i in $(seq 1 60); do [ -e $F ] && break; sleep 1; done
+[ -e $F ] || { echo "no $F"; exit 0; }
+echo Y > $F && echo "idle_clamp=$(cat $F)"

@@ -1,0 +1,12 @@
+[Unit]
+Description=Lumia: clamp the GPU clock to its lowest OPP when idle
+After=sys-kernel-debug.mount
+Requires=sys-kernel-debug.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lumia-gpu-idle-clamp
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

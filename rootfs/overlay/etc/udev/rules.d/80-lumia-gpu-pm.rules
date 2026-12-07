@@ -2,6 +2,8 @@
 # GPU hangs (labwc, hangcheck) only occur when the GPU runtime-suspends and
 # resumes: burst test 2026-12-04, 711 bursts with power/control=auto -> 58 hangs,
 # 897 bursts with power/control=on -> 0. devfreq (simple_ondemand) still scales
-# the core clock while the GPU is active; when idle it keeps the last OPP.
+# the core clock while the GPU is active; lumia-gpu-idle-clamp.service drops it
+# to the lowest OPP (27 MHz) 1 ms after the GPU goes idle (burst test
+# 2026-12-06: 1657 bursts with the clamp, 0 hangs).
 # Remove once the resume path is fixed.
 ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="fdb00000.gpu", ATTR{power/control}="on"
