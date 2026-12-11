@@ -1,0 +1,162 @@
+From bd3d77a66030994f1e93ece940574fe40833f325 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Mon, 7 Dec 2026 10:24:11 +0000
+Subject: [PATCH 01/14] soc: qcom: ocmem: allow a video client
+
+The Venus 1.2 firmware on MSM8974 needs an OCMEM region (Windows' driver always hands it 512 KiB). Allocate non-GPU clients from the top of OCMEM, reject overlapping allocations, give them the physical address (only the GPU addresses OCMEM by offset) and lock the range for the matching TZ client id.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/soc/qcom/ocmem.c | 52 +++++++++++++++++++++++++++-------------
+ include/soc/qcom/ocmem.h |  6 ++---
+ 2 files changed, 38 insertions(+), 20 deletions(-)
+
+diff --git a/drivers/soc/qcom/ocmem.c b/drivers/soc/qcom/ocmem.c
+index 96ca0b87b..0372cdcab 100644
+--- a/drivers/soc/qcom/ocmem.c
++++ b/drivers/soc/qcom/ocmem.c
+@@ -52,6 +52,7 @@ struct ocmem_config {
+ };
+ 
+ struct ocmem {
++	struct ocmem_buf *bufs[OCMEM_CLIENT_MAX];
+ 	struct device *dev;
+ 	const struct ocmem_config *config;
+ 	struct resource *memory;
+@@ -151,14 +152,20 @@ static unsigned long phys_to_offset(struct ocmem *ocmem,
+ 
+ static unsigned long device_address(struct ocmem *ocmem,
+ 				    enum ocmem_client client,
+-				    unsigned long addr)
++				    unsigned long offset)
+ {
+-	WARN_ON(client != OCMEM_GRAPHICS);
++	/* The GPU addresses OCMEM by offset, other masters by physical address */
++	if (client == OCMEM_GRAPHICS)
++		return phys_to_offset(ocmem, offset);
+ 
+-	/* TODO: gpu uses phys_to_offset, but others do not.. */
+-	return phys_to_offset(ocmem, addr);
++	return ocmem->memory->start + offset;
+ }
+ 
++static const enum qcom_scm_ocmem_client ocmem_scm_id[OCMEM_CLIENT_MAX] = {
++	[OCMEM_GRAPHICS] = QCOM_SCM_OCMEM_GRAPHICS_ID,
++	[OCMEM_VIDEO] = QCOM_SCM_OCMEM_VIDEO_ID,
++};
++
+ static void update_range(struct ocmem *ocmem, struct ocmem_buf *buf,
+ 			 enum ocmem_macro_state mstate, enum region_mode rmode)
+ {
+@@ -215,11 +222,11 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
+ {
+ 	int ret;
+ 
+-	/* TODO: add support for other clients... */
+-	if (WARN_ON(client != OCMEM_GRAPHICS))
++	if (WARN_ON(client >= OCMEM_CLIENT_MAX))
+ 		return ERR_PTR(-ENODEV);
+ 
+-	if (size < OCMEM_MIN_ALLOC || !IS_ALIGNED(size, OCMEM_MIN_ALIGN))
++	if (size < OCMEM_MIN_ALLOC || !IS_ALIGNED(size, OCMEM_MIN_ALIGN) ||
++	    size > resource_size(ocmem->memory))
+ 		return ERR_PTR(-EINVAL);
+ 
+ 	if (test_and_set_bit_lock(BIT(client), &ocmem->active_allocations))
+@@ -231,29 +238,42 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
+ 		goto err_unlock;
+ 	}
+ 
+-	buf->offset = 0;
++	/* GPU from the bottom, everyone else from the top */
++	buf->offset = client == OCMEM_GRAPHICS ? 0 :
++		      resource_size(ocmem->memory) - size;
+ 	buf->addr = device_address(ocmem, client, buf->offset);
+ 	buf->len = size;
+ 
++	for (int i = 0; i < OCMEM_CLIENT_MAX; i++) {
++		struct ocmem_buf *o = ocmem->bufs[i];
++
++		if (i != client && o && buf->offset < o->offset + o->len &&
++		    o->offset < buf->offset + buf->len) {
++			ret = -EBUSY;
++			goto err_unlock;
++		}
++	}
++
+ 	update_range(ocmem, buf, CORE_ON, WIDE_MODE);
+ 
+ 	if (qcom_scm_ocmem_lock_available()) {
+-		ret = qcom_scm_ocmem_lock(QCOM_SCM_OCMEM_GRAPHICS_ID,
++		ret = qcom_scm_ocmem_lock(ocmem_scm_id[client],
+ 					  buf->offset, buf->len, WIDE_MODE);
+ 		if (ret) {
+ 			dev_err(ocmem->dev, "could not lock: %d\n", ret);
+ 			ret = -EINVAL;
+ 			goto err_unlock;
+ 		}
+-	} else {
++	} else if (client == OCMEM_GRAPHICS) {
+ 		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, buf->offset);
+ 		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END,
+ 			    buf->offset + buf->len);
+ 	}
+ 
+-	dev_dbg(ocmem->dev, "using %ldK of OCMEM at 0x%08lx for client %d\n",
+-		size / 1024, buf->addr, client);
++	dev_info(ocmem->dev, "using %ldK of OCMEM at 0x%08lx for client %d\n",
++		 size / 1024, buf->addr, client);
+ 
++	ocmem->bufs[client] = buf;
+ 	return_ptr(buf);
+ 
+ err_unlock:
+@@ -266,8 +286,7 @@ EXPORT_SYMBOL_GPL(ocmem_allocate);
+ void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
+ 		struct ocmem_buf *buf)
+ {
+-	/* TODO: add support for other clients... */
+-	if (WARN_ON(client != OCMEM_GRAPHICS))
++	if (WARN_ON(client >= OCMEM_CLIENT_MAX))
+ 		return;
+ 
+ 	update_range(ocmem, buf, CLK_OFF, MODE_DEFAULT);
+@@ -275,15 +294,16 @@ void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
+ 	if (qcom_scm_ocmem_lock_available()) {
+ 		int ret;
+ 
+-		ret = qcom_scm_ocmem_unlock(QCOM_SCM_OCMEM_GRAPHICS_ID,
++		ret = qcom_scm_ocmem_unlock(ocmem_scm_id[client],
+ 					    buf->offset, buf->len);
+ 		if (ret)
+ 			dev_err(ocmem->dev, "could not unlock: %d\n", ret);
+-	} else {
++	} else if (client == OCMEM_GRAPHICS) {
+ 		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, 0x0);
+ 		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END, 0x0);
+ 	}
+ 
++	ocmem->bufs[client] = NULL;
+ 	kfree(buf);
+ 
+ 	clear_bit_unlock(BIT(client), &ocmem->active_allocations);
+diff --git a/include/soc/qcom/ocmem.h b/include/soc/qcom/ocmem.h
+index 02a8bc267..abfe85e15 100644
+--- a/include/soc/qcom/ocmem.h
++++ b/include/soc/qcom/ocmem.h
+@@ -18,10 +18,8 @@
+ enum ocmem_client {
+ 	/* GMEM clients */
+ 	OCMEM_GRAPHICS = 0x0,
+-	/*
+-	 * TODO add more once ocmem_allocate() is clever enough to
+-	 * deal with multiple clients.
+-	 */
++	/* Venus video core: allocated from the top of OCMEM */
++	OCMEM_VIDEO,
+ 	OCMEM_CLIENT_MAX,
+ };
+ 
+-- 
+2.39.5
+

@@ -1,0 +1,39 @@
+From 771e37f35b2983dda3f9e089167174d1a0233f87 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Mon, 7 Dec 2026 18:48:17 +0000
+Subject: [PATCH 07/14] media: venus: msm8974: don't hand the firmware OCMEM
+ yet
+
+With the region set through SYS_SET_RESOURCE (512 KiB at the top of
+OCMEM, locked for the video TZ client) the Venus CPU faults a few
+milliseconds into decoding. Without any OCMEM resource the firmware
+decodes from DDR, bit-exact and up to 1080p. Leave OCMEM out until the
+region setup it expects is known.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/media/platform/qcom/venus/core.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+index 8713e3c41..1fc148e6f 100644
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -864,8 +864,12 @@ static const struct venus_resources msm8974_res = {
+ 	.clks_num = 4,
+ 	.max_load = 1224000, /* 4k UHD @ 30 + 1080p @ 30 */
+ 	.hfi_version = HFI_VERSION_1XX,
+-	.vmem_id = VIDC_RESOURCE_OCMEM,
+-	.ocmem_size = SZ_512K,
++	/*
++	 * The firmware asks for OCMEM, but handing it a 512 KiB region makes
++	 * its CPU fault ("CPUSS WD Timeout or Unknown Exception") a few ms into
++	 * decoding. Without one it decodes fine from DDR, up to 1080p. Keep
++	 * OCMEM off until the expected region setup is known.
++	 */
+ 	.dma_mask = 0xddc00000 - 1,
+ 	.ns_iova_start = 0x5dc00000,
+ 	.ns_iova_size = 0x7f000000,
+-- 
+2.39.5
+

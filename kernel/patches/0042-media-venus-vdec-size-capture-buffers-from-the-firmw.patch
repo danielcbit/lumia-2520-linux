@@ -1,0 +1,39 @@
+From 59fa900e384b4f512b8d3f35875774d232c7032a Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Mon, 7 Dec 2026 18:48:17 +0000
+Subject: [PATCH 05/14] media: venus: vdec: size capture buffers from the
+ firmware requirement
+
+Venus 1.2 wants NV12 plus a 128-byte trailer for each OUTPUT buffer
+(0x24080 at 320x240, against 0x24000 from venus_helper_get_framesz()).
+SET_BUFFERS has no reply and silently drops smaller buffers, so the first
+FILL_BUFFER then hits a fatal buffer-pool lookup in the firmware
+("Err_Fatal vbuffer.c:845"). In static buffer mode use the larger of the
+two sizes.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/media/platform/qcom/venus/vdec.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+index 774ed018f..9ce8c8181 100644
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -989,6 +989,13 @@ static int vdec_queue_setup(struct vb2_queue *q,
+ 		sizes[0] = venus_helper_get_framesz(inst->fmt_cap->pixfmt,
+ 						    inst->width,
+ 						    inst->height);
++		if (venus_helper_static_bufmode(inst)) {
++			struct hfi_buffer_requirements bufreq;
++
++			if (!venus_helper_get_bufreq(inst, HFI_BUFFER_OUTPUT,
++						     &bufreq))
++				sizes[0] = max(sizes[0], bufreq.size);
++		}
+ 		inst->output_buf_size = sizes[0];
+ 		*num_buffers = max(*num_buffers, out_num);
+ 		inst->num_output_bufs = *num_buffers;
+-- 
+2.39.5
+

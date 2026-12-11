@@ -1,0 +1,78 @@
+From c8def590605933495d8365d6c83187571488e2c0 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Mon, 7 Dec 2026 08:26:16 +0000
+Subject: [PATCH 03/14] ARM: dts: qcom: msm8974: add Venus; enable it on the
+ Lumia 2520
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ .../dts/qcom/qcom-msm8974-nokia-rx113.dts     |  5 ++--
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi      | 29 +++++++++++++++++++
+ 2 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts
+index 8cb3857fe..a2259e391 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-nokia-rx113.dts
+@@ -133,8 +133,9 @@ &mdp_iommu {
+ 	status = "disabled";
+ };
+ 
+-&venus_iommu {
+-	status = "disabled";
++&venus {
++	firmware-name = "qcom/msm8974/nokia/rx113/venus.mbn";
++	status = "okay";
+ };
+ 
+ /* WLAN I/O rail; Windows votes 150 mA while WLAN is active */
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index db0a2b95e..d3894af39 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -2287,6 +2287,31 @@ iommu-ctx@2000 {
+ 			};
+ 		};
+ 
++		venus: video-codec@fdc00000 {
++			compatible = "qcom,msm8974-venus";
++			/* contains venus_iommu at 0x84000 */
++			reg = <0xfdc00000 0xff000>;
++			interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&mmcc VENUS0_VCODEC0_CLK>,
++				 <&mmcc VENUS0_AHB_CLK>,
++				 <&mmcc VENUS0_AXI_CLK>,
++				 <&mmcc VENUS0_OCMEMNOC_CLK>;
++			clock-names = "core", "iface", "bus", "ocmem";
++			power-domains = <&mmcc VENUS0_GDSC>;
++			iommus = <&venus_iommu 0>;
++			memory-region = <&venus_region>;
++			sram = <&venus_sram>;
++			status = "disabled";
++
++			video-decoder {
++				compatible = "venus-decoder";
++			};
++
++			video-encoder {
++				compatible = "venus-encoder";
++			};
++		};
++
+ 		sram@fdd00000 {
+ 			compatible = "qcom,msm8974-ocmem";
+ 			reg = <0xfdd00000 0x2000>,
+@@ -2304,6 +2329,10 @@ sram@fdd00000 {
+ 			gmu_sram: gmu-sram@0 {
+ 				reg = <0x0 0x100000>;
+ 			};
++
++			venus_sram: venus-sram@100000 {
++				reg = <0x100000 0x80000>;
++			};
+ 		};
+ 
+ 		remoteproc_adsp: remoteproc@fe200000 {
+-- 
+2.39.5
+

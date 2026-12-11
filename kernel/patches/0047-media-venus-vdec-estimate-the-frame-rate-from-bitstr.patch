@@ -1,0 +1,121 @@
+From a60dc0be0a54b1bee629be26aa7cdeeb2fe35bb3 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Tue, 8 Dec 2026 01:21:29 +0000
+Subject: [PATCH 10/14] media: venus: vdec: estimate the frame rate from
+ bitstream timestamps
+
+ffmpeg's h264_v4l2m2m decoder (and so mpv) never calls S_PARM on a
+decoder, so the clock is always chosen for the 30 fps default. 1080p60
+then cannot be decoded in real time on MSM8974.
+
+When userspace has not set a frame rate, derive it from the timestamps
+of the queued bitstream buffers. Use the timestamp span of each window
+of 32 buffers rather than consecutive deltas, so B-frame reordering
+doesn't matter, and rescale the clocks when the estimate moves by more
+than 15%. Reordering at the window edges biases the estimate low (60
+fps reads as about 52), which is still far enough above 30 fps to pick
+the right clock. S_PARM also rescales now when it arrives mid-stream.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/media/platform/qcom/venus/core.h |  4 ++
+ drivers/media/platform/qcom/venus/vdec.c | 52 ++++++++++++++++++++++++
+ 2 files changed, 56 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+index 67aef7de6..8420efa35 100644
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -510,6 +510,10 @@ struct venus_inst {
+ 	unsigned long payloads[VIDEO_MAX_FRAME];
+ 	u64 fps;
+ 	struct v4l2_fract timeperframe;
++	bool fps_from_user;
++	unsigned int ts_win_cnt;
++	u64 ts_win_min;
++	u64 ts_win_max;
+ 	const struct venus_format *fmt_out;
+ 	const struct venus_format *fmt_cap;
+ 	unsigned int num_input_bufs;
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+index c53bd43be..2e4ca2201 100644
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -486,8 +486,13 @@ static int vdec_s_parm(struct file *file, void *fh, struct v4l2_streamparm *a)
+ 	fps = USEC_PER_SEC / (u32)us_per_frame;
+ 	fps = min(VENUS_MAX_FPS, fps);
+ 
++	mutex_lock(&inst->lock);
+ 	inst->fps = fps;
+ 	inst->timeperframe = *timeperframe;
++	inst->fps_from_user = true;
++	if (inst->streamon_out)
++		venus_pm_load_scale(inst);
++	mutex_unlock(&inst->lock);
+ 
+ 	return 0;
+ }
+@@ -1407,6 +1412,50 @@ static void vdec_buf_cleanup(struct vb2_buffer *vb)
+ 		vdec_session_release(inst);
+ }
+ 
++#define VDEC_FPS_WINDOW	32
++
++/*
++ * Called with inst->lock held for every queued bitstream buffer. Players that never call
++ * S_PARM (ffmpeg's h264_v4l2m2m, mpv) still send real presentation timestamps, so derive the
++ * frame rate from them. Using the span of a window rather than consecutive deltas makes the
++ * estimate independent of B-frame reordering.
++ */
++static void vdec_estimate_fps(struct venus_inst *inst, struct vb2_buffer *vb)
++{
++	u64 ts = vb->timestamp, span, fps;
++
++	if (inst->fps_from_user || !ts)
++		return;
++
++	if (!inst->ts_win_cnt) {
++		inst->ts_win_min = ts;
++		inst->ts_win_max = ts;
++	} else {
++		inst->ts_win_min = min(inst->ts_win_min, ts);
++		inst->ts_win_max = max(inst->ts_win_max, ts);
++	}
++
++	if (++inst->ts_win_cnt < VDEC_FPS_WINDOW)
++		return;
++
++	inst->ts_win_cnt = 0;
++	span = inst->ts_win_max - inst->ts_win_min;
++	if (!span)
++		return;
++
++	fps = DIV64_U64_ROUND_CLOSEST((u64)(VDEC_FPS_WINDOW - 1) * NSEC_PER_SEC, span);
++	fps = clamp_t(u64, fps, 1, VENUS_MAX_FPS);
++	if (fps * 100 >= inst->fps * 85 && fps * 100 <= inst->fps * 115)
++		return;
++
++	dev_dbg(inst->core->dev_dec, VDBGL "fps estimate %llu -> %llu\n", inst->fps, fps);
++	inst->fps = fps;
++	inst->timeperframe.numerator = 1;
++	inst->timeperframe.denominator = fps;
++	if (inst->streamon_out)
++		venus_pm_load_scale(inst);
++}
++
+ static void vdec_vb2_buf_queue(struct vb2_buffer *vb)
+ {
+ 	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
+@@ -1430,6 +1479,9 @@ static void vdec_vb2_buf_queue(struct vb2_buffer *vb)
+ 		return;
+ 	}
+ 
++	if (V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type))
++		vdec_estimate_fps(inst, vb);
++
+ 	venus_helper_vb2_buf_queue(vb);
+ 	mutex_unlock(&inst->lock);
+ }
+-- 
+2.39.5
+

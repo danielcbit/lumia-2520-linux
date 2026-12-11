@@ -1,6 +1,6 @@
 # Kernel: the rx113-v1 series
 
-Linux **v7.3.7** plus the 31 patches in `patches/`, configured with
+Linux **v7.3.7** plus the 51 patches in `patches/`, configured with
 `rx113_defconfig`. `SERIES` lists them with the expected tree hash;
 `build.sh` downloads the v7.3.7 tarball from kernel.org, applies the series
 with `git am`, checks the tree hash, embeds `out/initramfs` and builds

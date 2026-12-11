@@ -1,0 +1,129 @@
+From a208ad4e74c70b3afde9d2c360ff0f9d0c6f6b92 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Mon, 7 Dec 2026 18:48:17 +0000
+Subject: [PATCH 04/14] media: venus: hfi1: register output buffers before
+ LOAD_RESOURCES
+
+The Venus 1.2 decoder firmware (MSM8974) has no dynamic buffer mode, and
+its LOAD_RESOURCES handler refuses the command in IDLE until both OUTPUT
+buffers and the internal scratch buffer are registered (the OpenMAX
+Loaded->Idle order). The reply is error 0x1001 with a misleading "received
+in IDLE state" log.
+
+The driver only gets the client's capture buffers after the resolution
+event, so in static buffer mode register placeholder OUTPUT buffers, sized
+from the firmware's requirement at the initial resolution, before
+LOAD_RESOURCES. They live on the internal-buffer list and are released by
+venus_helper_intbufs_realloc() when the capture queue is reconfigured.
+The client's buffers are then registered with SET_BUFFERS (allowed in
+EXECUTING) with BUFFER_COUNT_ACTUAL set to the client's count, and are
+released again on a resolution change.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/media/platform/qcom/venus/helpers.c | 26 +++++++++++++++++++++
+ drivers/media/platform/qcom/venus/helpers.h |  2 ++
+ drivers/media/platform/qcom/venus/vdec.c    | 16 +++++++++++--
+ 3 files changed, 42 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/venus/helpers.c b/drivers/media/platform/qcom/venus/helpers.c
+index 59eee3dd9..4d48aff3b 100644
+--- a/drivers/media/platform/qcom/venus/helpers.c
++++ b/drivers/media/platform/qcom/venus/helpers.c
+@@ -573,6 +573,20 @@ int venus_helper_unregister_bufs(struct venus_inst *inst)
+ }
+ EXPORT_SYMBOL_GPL(venus_helper_unregister_bufs);
+ 
++static int session_register_bufs(struct venus_inst *inst);
++
++bool venus_helper_static_bufmode(struct venus_inst *inst)
++{
++	return !is_dynamic_bufmode(inst);
++}
++EXPORT_SYMBOL_GPL(venus_helper_static_bufmode);
++
++int venus_helper_register_bufs(struct venus_inst *inst)
++{
++	return session_register_bufs(inst);
++}
++EXPORT_SYMBOL_GPL(venus_helper_register_bufs);
++
+ static int session_register_bufs(struct venus_inst *inst)
+ {
+ 	struct venus_core *core = inst->core;
+@@ -1642,6 +1656,18 @@ int venus_helper_vb2_start_streaming(struct venus_inst *inst)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * Firmware without dynamic buffer mode wants OUTPUT buffers before
++	 * LOAD_RESOURCES. The decoder only gets the client's buffers after the
++	 * resolution event, so give it placeholders for the initial resolution.
++	 */
++	if (inst->session_type == VIDC_SESSION_TYPE_DEC &&
++	    !is_dynamic_bufmode(inst) && list_empty(&inst->registeredbufs)) {
++		ret = intbufs_set_buffer(inst, HFI_BUFFER_OUTPUT);
++		if (ret)
++			goto err_bufs_free;
++	}
++
+ 	ret = session_register_bufs(inst);
+ 	if (ret)
+ 		goto err_bufs_free;
+diff --git a/drivers/media/platform/qcom/venus/helpers.h b/drivers/media/platform/qcom/venus/helpers.h
+index 358e4f39c..ec3a95960 100644
+--- a/drivers/media/platform/qcom/venus/helpers.h
++++ b/drivers/media/platform/qcom/venus/helpers.h
+@@ -24,6 +24,8 @@ int venus_helper_vb2_buf_prepare(struct vb2_buffer *vb);
+ void venus_helper_vb2_buf_queue(struct vb2_buffer *vb);
+ void venus_helper_vb2_stop_streaming(struct vb2_queue *q);
+ int venus_helper_vb2_start_streaming(struct venus_inst *inst);
++bool venus_helper_static_bufmode(struct venus_inst *inst);
++int venus_helper_register_bufs(struct venus_inst *inst);
+ void venus_helper_vb2_queue_error(struct venus_inst *inst);
+ void venus_helper_m2m_device_run(void *priv);
+ void venus_helper_m2m_job_abort(void *priv);
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+index 6a43ea191..774ed018f 100644
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -1062,8 +1062,12 @@ static int vdec_start_capture(struct venus_inst *inst)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = venus_helper_set_num_bufs(inst, inst->num_input_bufs,
+-					VB2_MAX_FRAME, VB2_MAX_FRAME);
++	if (venus_helper_static_bufmode(inst))
++		ret = venus_helper_set_num_bufs(inst, inst->num_input_bufs,
++						inst->num_output_bufs, 0);
++	else
++		ret = venus_helper_set_num_bufs(inst, inst->num_input_bufs,
++						VB2_MAX_FRAME, VB2_MAX_FRAME);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1071,6 +1075,12 @@ static int vdec_start_capture(struct venus_inst *inst)
+ 	if (ret)
+ 		goto err;
+ 
++	if (venus_helper_static_bufmode(inst)) {
++		ret = venus_helper_register_bufs(inst);
++		if (ret)
++			goto err;
++	}
++
+ 	venus_pm_load_scale(inst);
+ 
+ 	inst->next_buf_last = false;
+@@ -1248,6 +1258,8 @@ static int vdec_stop_capture(struct venus_inst *inst)
+ 		ret = hfi_session_flush(inst, HFI_FLUSH_OUTPUT, true);
+ 		inst->codec_state = VENUS_DEC_STATE_CAPTURE_SETUP;
+ 		venus_helper_free_dpb_bufs(inst);
++		if (venus_helper_static_bufmode(inst))
++			venus_helper_unregister_bufs(inst);
+ 		break;
+ 	default:
+ 		break;
+-- 
+2.39.5
+

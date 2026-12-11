@@ -1,0 +1,38 @@
+From baac221fd116e075eef71e26ad6274cfaf2289d4 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Tue, 8 Dec 2026 01:58:01 +0000
+Subject: [PATCH 12/14] soc: qcom: ocmem: fix the PSGSC_CTL register stride
+
+The per-region power control registers are 32 bits wide and sit at
+0x3c + 4 * region (downstream: PSCGC_CTL_n(x) = 0x3c + x * 0x4), but
+OCMEM_REG_PSGSC_CTL() used a stride of one byte. Only region 0 was
+ever programmed; regions 1 and 2 kept their reset state.
+
+On MSM8974 region 2 resets to 0x4444 (all macros off). Anything placed
+there, such as the Venus partition at offset 1 MiB, is unpowered, and
+the first access hangs the master: the Venus firmware's CPU dies with
+"CPUSS WD Timeout or Unknown Exception". Region 1 resets to 0
+(passthrough), which is why the GPU at offsets 0-1 MiB never noticed.
+
+Fixes: 88c1e9404f1d ("soc: qcom: add OCMEM driver")
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/soc/qcom/ocmem.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/soc/qcom/ocmem.c b/drivers/soc/qcom/ocmem.c
+index 0372cdcab..5aeeeb09e 100644
+--- a/drivers/soc/qcom/ocmem.c
++++ b/drivers/soc/qcom/ocmem.c
+@@ -93,7 +93,7 @@ struct ocmem {
+ #define OCMEM_REG_GEN_STATUS			0x0000000c
+ 
+ #define OCMEM_REG_PSGSC_STATUS			0x00000038
+-#define OCMEM_REG_PSGSC_CTL(i0)			(0x0000003c + 0x1*(i0))
++#define OCMEM_REG_PSGSC_CTL(i0)			(0x0000003c + 0x4*(i0))
+ 
+ #define OCMEM_PSGSC_CTL_MACRO0_MODE(val)	FIELD_PREP(0x00000007, (val))
+ #define OCMEM_PSGSC_CTL_MACRO1_MODE(val)	FIELD_PREP(0x00000070, (val))
+-- 
+2.39.5
+

@@ -1,0 +1,325 @@
+From 53f3f29163e342d84d9e371c2d781f00bbe590c5 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Mon, 7 Dec 2026 08:26:16 +0000
+Subject: [PATCH 02/14] media: venus: add MSM8974 support
+
+Venus 1.x (VIDEO.VE.1.2 firmware) on MSM8974/Snapdragon 800. Resource values (clock plan, VBIF/wrapper presets) from the downstream msm8974 vidc data, as also used by Jonathan Marek's 2019 msm8974 hack. The SoC is 32-bit ARM: there is no iommu-dma, so instead of the non-pixel IOVA reservation the device's arm_iommu mapping is moved to the non-secure window downstream used for the venus_ns context (0x5dc00000-0xdcbfffff). The Venus IOMMU sits inside the Venus register space, so map the MMIO without claiming it.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/media/platform/qcom/venus/Kconfig     |   2 +-
+ drivers/media/platform/qcom/venus/core.c      | 148 ++++++++++++++++--
+ drivers/media/platform/qcom/venus/core.h      |   8 +
+ drivers/media/platform/qcom/venus/hfi_venus.c |  14 +-
+ 4 files changed, 156 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/venus/Kconfig b/drivers/media/platform/qcom/venus/Kconfig
+index 7997b8aa4..5fa238a29 100644
+--- a/drivers/media/platform/qcom/venus/Kconfig
++++ b/drivers/media/platform/qcom/venus/Kconfig
+@@ -2,7 +2,7 @@ config VIDEO_QCOM_VENUS
+ 	tristate "Qualcomm Venus V4L2 encoder/decoder driver"
+ 	depends on V4L_MEM2MEM_DRIVERS
+ 	depends on VIDEO_DEV && QCOM_SMEM
+-	depends on (ARCH_QCOM && ARM64 && IOMMU_API) || COMPILE_TEST
++	depends on (ARCH_QCOM && (ARM64 || ARM) && IOMMU_API) || COMPILE_TEST
+ 	select OF_DYNAMIC if ARCH_QCOM
+ 	select QCOM_MDT_LOADER
+ 	select QCOM_SCM
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+index 2a0ab553c..8713e3c41 100644
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -19,6 +19,9 @@
+ #include <linux/pm_domain.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/videodev2.h>
++#ifdef CONFIG_ARM_DMA_USE_IOMMU
++#include <asm/dma-iommu.h>
++#endif
+ #include <media/videobuf2-v4l2.h>
+ #include <media/v4l2-ctrls.h>
+ #include <media/v4l2-mem2mem.h>
+@@ -428,6 +431,42 @@ static int venus_reserve_iova_region(struct device *dev, struct dma_iova_state *
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_ARM_DMA_USE_IOMMU
++/*
++ * 32-bit ARM has no iommu-dma: the device sits on an arm_iommu mapping that
++ * covers the whole 4 GiB from 0. Venus 1.x firmware reserves the low IOVA
++ * space for content protection, so move non-secure buffers into the window
++ * downstream used for the venus_ns context.
++ */
++static int venus_arm_iommu_setup(struct device *dev,
++				 const struct venus_resources *res)
++{
++	struct dma_iommu_mapping *mapping, *old = to_dma_iommu_mapping(dev);
++	int ret;
++
++	if (!res->ns_iova_size)
++		return -EINVAL;
++
++	/* Same ownership as arm_setup_iommu_dma_ops(): one creator + one attach ref */
++	arm_iommu_detach_device(dev);
++	arm_iommu_release_mapping(old);
++	mapping = arm_iommu_create_mapping(dev, res->ns_iova_start,
++					   res->ns_iova_size);
++	if (IS_ERR(mapping))
++		return PTR_ERR(mapping);
++
++	ret = arm_iommu_attach_device(dev, mapping);
++	if (ret) {
++		arm_iommu_release_mapping(mapping);
++		return ret;
++	}
++
++	dev_info(dev, "non-secure IOVA %#x-%#x\n", res->ns_iova_start,
++		 res->ns_iova_start + res->ns_iova_size - 1);
++	return 0;
++}
++#endif
++
+ static int venus_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -440,9 +479,24 @@ static int venus_probe(struct platform_device *pdev)
+ 
+ 	core->dev = dev;
+ 
+-	core->base = devm_platform_ioremap_resource(pdev, 0);
+-	if (IS_ERR(core->base))
+-		return PTR_ERR(core->base);
++	core->res = of_device_get_match_data(dev);
++	if (!core->res)
++		return -ENODEV;
++
++	if (core->res->mmio_shared) {
++		/* The IOMMU lives inside the Venus register space (MSM8974) */
++		struct resource *r = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++
++		if (!r)
++			return -EINVAL;
++		core->base = devm_ioremap(dev, r->start, resource_size(r));
++		if (!core->base)
++			return -ENOMEM;
++	} else {
++		core->base = devm_platform_ioremap_resource(pdev, 0);
++		if (IS_ERR(core->base))
++			return PTR_ERR(core->base);
++	}
+ 
+ 	core->video_path = devm_of_icc_get(dev, "video-mem");
+ 	if (IS_ERR(core->video_path))
+@@ -456,10 +510,6 @@ static int venus_probe(struct platform_device *pdev)
+ 	if (core->irq < 0)
+ 		return core->irq;
+ 
+-	core->res = of_device_get_match_data(dev);
+-	if (!core->res)
+-		return -ENODEV;
+-
+ 	mutex_init(&core->pm_lock);
+ 
+ 	core->pm_ops = venus_pm_get(core->res->hfi_version);
+@@ -472,6 +522,13 @@ static int venus_probe(struct platform_device *pdev)
+ 			return ret;
+ 	}
+ 
++#ifdef CONFIG_ARM_DMA_USE_IOMMU
++	if (to_dma_iommu_mapping(dev)) {
++		core->iova_state = devm_kcalloc(dev, 1, sizeof(*core->iova_state),
++						GFP_KERNEL);
++		ret = core->iova_state ? venus_arm_iommu_setup(dev, core->res) : -ENOMEM;
++	} else
++#endif
+ 	ret = venus_reserve_iova_region(dev, &core->iova_state, VENUS_NP_RESERVE_IOVA_START,
+ 					VENUS_NP_RESERVE_IOVA_SIZE);
+ 	if (ret)
+@@ -481,6 +538,23 @@ static int venus_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_unresv_iova_region;
+ 
++	if (core->res->ocmem_size) {
++		/* Venus 1.2 firmware fails LOAD_RESOURCES without an OCMEM region */
++		core->ocmem = of_get_ocmem(dev);
++		if (IS_ERR(core->ocmem)) {
++			ret = PTR_ERR(core->ocmem);
++			goto err_unresv_iova_region;
++		}
++		core->ocmem_buf = ocmem_allocate(core->ocmem, OCMEM_VIDEO,
++						 core->res->ocmem_size);
++		if (IS_ERR(core->ocmem_buf)) {
++			ret = PTR_ERR(core->ocmem_buf);
++			core->ocmem_buf = NULL;
++			dev_err(dev, "OCMEM allocation failed (%d)\n", ret);
++			goto err_unresv_iova_region;
++		}
++	}
++
+ 	dma_set_max_seg_size(dev, UINT_MAX);
+ 
+ 	INIT_LIST_HEAD(&core->instances);
+@@ -554,10 +628,15 @@ static int venus_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_of_depopulate;
+ 
+-	ret = pm_runtime_put_sync(dev);
+-	if (ret) {
+-		pm_runtime_get_noresume(dev);
+-		goto err_of_depopulate;
++	if (core->res->no_power_collapse) {
++		/* The firmware never acks HFI_CMD_SYS_PC_PREP: stay powered */
++		dev_info(dev, "power collapse disabled, core stays powered\n");
++	} else {
++		ret = pm_runtime_put_sync(dev);
++		if (ret) {
++			pm_runtime_get_noresume(dev);
++			goto err_of_depopulate;
++		}
+ 	}
+ 
+ 	venus_dbgfs_init(core);
+@@ -582,6 +661,8 @@ static int venus_probe(struct platform_device *pdev)
+ err_hfi_destroy:
+ 	hfi_destroy(core);
+ err_unresv_iova_region:
++	if (core->ocmem_buf)
++		ocmem_free(core->ocmem, OCMEM_VIDEO, core->ocmem_buf);
+ 	venus_unreserve_iova_region(dev, core->iova_state);
+ err_core_put:
+ 	if (core->pm_ops->core_put)
+@@ -597,6 +678,8 @@ static void venus_remove(struct platform_device *pdev)
+ 	int ret;
+ 
+ 	cancel_delayed_work_sync(&core->work);
++	if (core->res->no_power_collapse)
++		pm_runtime_put_noidle(dev);	/* reference held since probe */
+ 	ret = pm_runtime_get_sync(dev);
+ 	WARN_ON(ret < 0);
+ 
+@@ -620,6 +703,8 @@ static void venus_remove(struct platform_device *pdev)
+ 
+ 	hfi_destroy(core);
+ 
++	if (core->ocmem_buf)
++		ocmem_free(core->ocmem, OCMEM_VIDEO, core->ocmem_buf);
+ 	venus_unreserve_iova_region(dev, core->iova_state);
+ 
+ 	mutex_destroy(&core->pm_lock);
+@@ -753,6 +838,46 @@ static const struct venus_resources msm8916_res = {
+ 	.enc_nodename = "video-encoder",
+ };
+ 
++static const struct freq_tbl msm8974_freq_table[] = {
++	{  979200, 465000000 },	/* 4k UHD @ 30 */
++	{  783360, 465000000 },
++	{  489600, 266670000 },	/* 1080p @ 60 */
++	{  244800, 133330000 },	/* 1080p @ 30 */
++};
++
++static const struct reg_val msm8974_reg_preset[] = {
++	{ 0x80004, 0x00000001 },
++	{ 0x80070, 0x00011fff },
++	{ 0x80074, 0x000000a4 },
++	{ 0x800a8, 0x00001fff },
++	{ 0x80124, 0x00000003 },
++	{ 0xe0020, 0x05555556 },
++	{ 0xe0024, 0x00000000 },
++};
++
++static const struct venus_resources msm8974_res = {
++	.freq_tbl = msm8974_freq_table,
++	.freq_tbl_size = ARRAY_SIZE(msm8974_freq_table),
++	.reg_tbl = msm8974_reg_preset,
++	.reg_tbl_size = ARRAY_SIZE(msm8974_reg_preset),
++	.clks = { "core", "iface", "bus", "ocmem", },
++	.clks_num = 4,
++	.max_load = 1224000, /* 4k UHD @ 30 + 1080p @ 30 */
++	.hfi_version = HFI_VERSION_1XX,
++	.vmem_id = VIDC_RESOURCE_OCMEM,
++	.ocmem_size = SZ_512K,
++	.dma_mask = 0xddc00000 - 1,
++	.ns_iova_start = 0x5dc00000,
++	.ns_iova_size = 0x7f000000,
++	.mmio_shared = true,
++	.no_power_collapse = true,
++	.fwname = "qcom/venus-1.2/venus.mbn",
++	.dec_codec_blacklist = HFI_VIDEO_CODEC_HEVC | HFI_VIDEO_CODEC_SPARK,
++	.enc_codec_blacklist = HFI_VIDEO_CODEC_HEVC,
++	.dec_nodename = "video-decoder",
++	.enc_nodename = "video-encoder",
++};
++
+ static const struct freq_tbl msm8939_freq_table[] = {
+ 	{ 489600, 266670000 },	/* 1080p @ 60 */
+ 	{ 244800, 133330000 },	/* 1080p @ 30 */
+@@ -1233,6 +1358,7 @@ static const struct venus_resources qcm2290_res = {
+ static const struct of_device_id venus_dt_match[] = {
+ 	{ .compatible = "qcom,msm8916-venus", .data = &msm8916_res, },
+ 	{ .compatible = "qcom,msm8939-venus", .data = &msm8939_res, },
++	{ .compatible = "qcom,msm8974-venus", .data = &msm8974_res, },
+ 	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },
+ 	{ .compatible = "qcom,msm8998-venus", .data = &msm8998_res, },
+ 	{ .compatible = "qcom,qcm2290-venus", .data = &qcm2290_res, },
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+index 93fa77f05..67aef7de6 100644
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -10,6 +10,7 @@
+ #include <linux/bitops.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/list.h>
++#include <soc/qcom/ocmem.h>
+ #include <media/videobuf2-v4l2.h>
+ #include <media/v4l2-ctrls.h>
+ #include <media/v4l2-device.h>
+@@ -107,6 +108,11 @@ struct venus_resources {
+ 	u32 cp_size;
+ 	u32 cp_nonpixel_start;
+ 	u32 cp_nonpixel_size;
++	u32 ns_iova_start;
++	u32 ns_iova_size;
++	bool mmio_shared;
++	bool no_power_collapse;
++	u32 ocmem_size;
+ 	const char *fwname;
+ 	const char *enc_nodename;
+ 	const char *dec_nodename;
+@@ -196,6 +202,8 @@ struct venus_format {
+  * @iova_state: a pointer to an array of dma_iova_state entries reserved for restricted IOVA region
+  */
+ struct venus_core {
++	struct ocmem *ocmem;
++	struct ocmem_buf *ocmem_buf;
+ 	void __iomem *base;
+ 	void __iomem *vbif_base;
+ 	void __iomem *cpu_base;
+diff --git a/drivers/media/platform/qcom/venus/hfi_venus.c b/drivers/media/platform/qcom/venus/hfi_venus.c
+index bd82066bb..3af0f6c4a 100644
+--- a/drivers/media/platform/qcom/venus/hfi_venus.c
++++ b/drivers/media/platform/qcom/venus/hfi_venus.c
+@@ -1108,10 +1108,16 @@ static irqreturn_t venus_isr_thread(struct venus_core *core)
+ 			venus_process_msg_sys_error(hdev, pkt);
+ 			break;
+ 		case HFI_MSG_SYS_INIT:
+-			venus_hfi_core_set_resource(core, res->vmem_id,
+-						    res->vmem_size,
+-						    res->vmem_addr,
+-						    hdev);
++			if (core->ocmem_buf)
++				venus_hfi_core_set_resource(core, res->vmem_id,
++							    core->ocmem_buf->len,
++							    core->ocmem_buf->addr,
++							    hdev);
++			else
++				venus_hfi_core_set_resource(core, res->vmem_id,
++							    res->vmem_size,
++							    res->vmem_addr,
++							    hdev);
+ 			break;
+ 		case HFI_MSG_SYS_RELEASE_RESOURCE:
+ 			complete(&hdev->release_resource);
+-- 
+2.39.5
+

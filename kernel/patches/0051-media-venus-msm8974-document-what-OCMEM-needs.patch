@@ -1,0 +1,40 @@
+From ea55b91a4ed252cce650807f6dc4c797aec608f4 Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Tue, 8 Dec 2026 02:04:51 +0000
+Subject: [PATCH 14/14] media: venus: msm8974: document what OCMEM needs
+
+With the OCMEM driver fixed (region power stride, offset addressing)
+the firmware decodes bit-exact from OCMEM, provided the OCMEM NOC
+fabric clock is running fast enough. Replace the "region setup unknown"
+comment with the measured requirements and the reason OCMEM stays off.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/media/platform/qcom/venus/core.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+index 1fc148e6f..60dd5e20b 100644
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -865,10 +865,13 @@ static const struct venus_resources msm8974_res = {
+ 	.max_load = 1224000, /* 4k UHD @ 30 + 1080p @ 30 */
+ 	.hfi_version = HFI_VERSION_1XX,
+ 	/*
+-	 * The firmware asks for OCMEM, but handing it a 512 KiB region makes
+-	 * its CPU fault ("CPUSS WD Timeout or Unknown Exception") a few ms into
+-	 * decoding. Without one it decodes fine from DDR, up to 1080p. Keep
+-	 * OCMEM off until the expected region setup is known.
++	 * The firmware can use a 512 KiB OCMEM region (vmem_id
++	 * VIDC_RESOURCE_OCMEM, ocmem_size SZ_512K), but only while the MMCC
++	 * OCMEM NOC fabric clock (OCMEMNOC_CLK) runs: off, the VCODEC hangs;
++	 * at 19.2 MHz 1080p decoding drops to ~22 fps; at 150 MHz it matches
++	 * decoding from DDR. Nothing in mainline enables or scales that clock
++	 * for video yet, and OCMEM brought no measurable speed-up, so decode
++	 * from DDR.
+ 	 */
+ 	.dma_mask = 0xddc00000 - 1,
+ 	.ns_iova_start = 0x5dc00000,
+-- 
+2.39.5
+

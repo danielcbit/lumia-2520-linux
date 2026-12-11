@@ -8,6 +8,7 @@
 #   firmware/fetch-firmware.sh --dir DIR           # DIR has qcdsp1v28974.mbn + qcdsp28974.mbn
 #   firmware/fetch-firmware.sh --wlan-only         # AR6004 WLAN firmware only
 #   ... --adsp qcadsp8974.mbn                        # also the audio DSP (ADSP)
+#   ... --venus qcvss8974.mbn                        # also the video decoder (Venus)
 #
 # Where install.esd comes from: the tablet's NTFS recovery partition,
 # \RecoveryImage\install.esd (readable from Linux or WinRE even when C: is
@@ -20,16 +21,21 @@
 # The recovery image's factory copy (2013-08-22) is rejected by TrustZone
 # (remoteproc: "can't start rproc adsp: -5"). Pass it with --adsp, or put it
 # in --dir.
+#
+# The Venus firmware (qcvss8974.mbn, VIDEO.VE.1.2-00025) is in the graphics
+# driver package, \\Windows\\System32\\DriverStore\\FileRepository\\qcdx8974.inf_arm_*\\.
+# With --esd or --dir it is picked up automatically when present.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=$HERE/out
-ESD="" DIR="" ADSP="" WLAN_ONLY=0
+ESD="" DIR="" ADSP="" VENUS="" WLAN_ONLY=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--esd) ESD=$2; shift 2 ;;
 	--dir) DIR=$2; shift 2 ;;
 	--out) OUT=$2; shift 2 ;;
 	--adsp) ADSP=$2; shift 2 ;;
+	--venus) VENUS=$2; shift 2 ;;
 	--wlan-only) WLAN_ONLY=1; shift ;;
 	*) sed -n '2,16p' "$0"; exit 1 ;;
 	esac
@@ -87,6 +93,8 @@ if [ -n "$ESD" ]; then
 	wimlib-imagex extract "$ESD" 1 --no-acls --dest-dir="$TMP" \
 		'/Windows/System32/DriverStore/FileRepository/qcamss8974.inf_*/qcdsp1v28974.mbn' \
 		'/Windows/System32/DriverStore/FileRepository/qcamss8974.inf_*/qcdsp28974.mbn' >/dev/null
+	wimlib-imagex extract "$ESD" 1 --no-acls --nullglob --dest-dir="$TMP" \
+		'/Windows/System32/DriverStore/FileRepository/qcdx8974.inf_arm_*/qcvss8974.mbn' >/dev/null || true
 	DIR=$TMP
 fi
 MBA=$(find "$DIR" -name qcdsp1v28974.mbn | head -n1)
@@ -118,5 +126,19 @@ if check "$M" "$HERE/SHA256SUMS.rx113-modem"; then
 	echo "   matches the tested firmware (M8974A-AAAANAZM-1.0.26020)"
 else
 	echo "   WARNING: differs from the tested firmware build; it may still work" >&2
+fi
+
+# --- video decoder (Venus): one signed ELF, loaded as a whole ----------------
+[ -n "$VENUS" ] || VENUS=$(find "$DIR" -name qcvss8974.mbn 2>/dev/null | head -n1) || true
+if [ -n "$VENUS" ]; then
+	echo "== installing Venus firmware"
+	cp "$VENUS" "$M/venus.mbn"
+	if [ "$(sha256 "$M/venus.mbn")" = "$(cut -d' ' -f1 "$HERE/SHA256SUMS.rx113-venus")" ]; then
+		echo "   matches the tested firmware (VIDEO.VE.1.2-00025)"
+	else
+		echo "   WARNING: differs from the tested Venus firmware; it may still work" >&2
+	fi
+else
+	echo "== no qcvss8974.mbn found (--venus): hardware video decode will stay off"
 fi
 echo "done: $OUT"

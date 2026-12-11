@@ -25,6 +25,7 @@ Docker.
 | Touchscreen | ❌ | No driver. |
 | Battery, charging | ❌ | No fuel gauge or charger driver. |
 | Audio | ✅ | Stereo speakers (WCD9320 over SLIMbus, QDSP6), headphone-jack detection. Mic and headphones untested; no PipeWire yet. Needs the updated ADSP firmware from your Windows. See [docs/AUDIO.md](docs/AUDIO.md). |
+| Video decode | ✅ (H.264) | Hardware H.264 decode on Venus: 1080p60 real time in ffmpeg, GStreamer and mpv; works in VLC with extra options. Browsers are software-only for now. Needs the Venus firmware from your Windows. See [docs/VIDEO.md](docs/VIDEO.md). |
 | Cameras, Bluetooth, sensors | ❌ | Not started. |
 | Suspend | ❔ | Untested. |
 
@@ -62,7 +63,7 @@ GRUB jumps into a raw zImage instead of calling the EFI stub. See
 
 | Path | Contents |
 |---|---|
-| `kernel/` | The `rx113-v1` patch series on Linux v7.3.7 (37 patches), `rx113_defconfig`, build script |
+| `kernel/` | The `rx113-v1` patch series on Linux v7.3.7 (51 patches), `rx113_defconfig`, build script |
 | `initramfs/` | Rescue initramfs scripts (SD root selection, Wi-Fi power-up, NanoKVM USB network) and its build script |
 | `boot/shim/` | Patches to [imbushuo/boot-shim](https://github.com/imbushuo/boot-shim) and the build script |
 | `boot/grub/` | GRUB 2.12 patch, embedded configuration, kernel command line |

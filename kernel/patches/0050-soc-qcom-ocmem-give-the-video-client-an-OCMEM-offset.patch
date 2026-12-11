@@ -1,0 +1,58 @@
+From 1e4b3d7cbb3a5d586afc5c9c46025e388e0077ae Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Tue, 8 Dec 2026 01:58:16 +0000
+Subject: [PATCH 13/14] soc: qcom: ocmem: give the video client an OCMEM offset
+
+Venus reaches OCMEM through the OCMEM NOC and, like the GPU, addresses
+it by offset. Handing the firmware the physical address (0xfed00000)
+makes its CPU fault on the first OCMEM access even with the region
+powered and the NOC clocked; the offset (0x100000) decodes bit-exact.
+This matches downstream, which returns the offset for every OCMEM_PORT
+and OCMEM_OCMEMNOC client.
+
+The GPU path called phys_to_offset() on what was already an offset,
+which only worked because the GPU buffer starts at offset 0; return the
+offset directly and drop the helper.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/soc/qcom/ocmem.c | 19 +++++++------------
+ 1 file changed, 7 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/soc/qcom/ocmem.c b/drivers/soc/qcom/ocmem.c
+index 5aeeeb09e..2d6a7bad0 100644
+--- a/drivers/soc/qcom/ocmem.c
++++ b/drivers/soc/qcom/ocmem.c
+@@ -141,22 +141,17 @@ static void update_ocmem(struct ocmem *ocmem)
+ 	}
+ }
+ 
+-static unsigned long phys_to_offset(struct ocmem *ocmem,
+-				    unsigned long addr)
+-{
+-	if (addr < ocmem->memory->start || addr >= ocmem->memory->end)
+-		return 0;
+-
+-	return addr - ocmem->memory->start;
+-}
+-
+ static unsigned long device_address(struct ocmem *ocmem,
+ 				    enum ocmem_client client,
+ 				    unsigned long offset)
+ {
+-	/* The GPU addresses OCMEM by offset, other masters by physical address */
+-	if (client == OCMEM_GRAPHICS)
+-		return phys_to_offset(ocmem, offset);
++	/*
++	 * Masters behind the OCMEM port (GPU) or the OCMEM NOC (video, camera)
++	 * address OCMEM by offset; only system-NOC masters use the physical
++	 * address. Downstream: device_address() in ocmem_sched.c.
++	 */
++	if (client == OCMEM_GRAPHICS || client == OCMEM_VIDEO)
++		return offset;
+ 
+ 	return ocmem->memory->start + offset;
+ }
+-- 
+2.39.5
+
