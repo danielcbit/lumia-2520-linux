@@ -1,0 +1,66 @@
+From c4a32177938743d655a2ed3424b2cece4fe9de3c Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Fri, 11 Dec 2026 09:59:25 +0000
+Subject: [PATCH 53/54] drm/msm/a3xx: add hangcheck progress detection
+
+A3xx has no progress callback, so the hangcheck declares a lockup as soon
+as a submit is still running when the timer expires, no matter whether the
+CP is advancing. Compare the CP IB1/IB2 base and remaining size between
+timer expirations, like a6xx does.
+
+Based on the a3xx part of Dmitry Baryshkov's "drm/msm/adreno: implement
+progress handlers for a2xx, a3xx and a5xx" (v2, dri-devel 2026-09).
+[daniel: add the a3xx_hangcheck_progress parameter for A/B testing]
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.c | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+index f0d9eef85..6a7b29546 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -577,6 +577,31 @@ static u32 a3xx_get_rptr(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
+ 	return ring->memptrs->rptr;
+ }
+ 
++static bool a3xx_hangcheck_progress = true;
++module_param_named(a3xx_hangcheck_progress, a3xx_hangcheck_progress, bool, 0600);
++MODULE_PARM_DESC(a3xx_hangcheck_progress,
++		 "Extend the hangcheck while the CP is still advancing (default: on)");
++
++static bool a3xx_progress(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
++{
++	struct msm_cp_state cp_state = {
++		.ib1_base = gpu_read(gpu, REG_AXXX_CP_IB1_BASE),
++		.ib2_base = gpu_read(gpu, REG_AXXX_CP_IB2_BASE),
++		.ib1_rem  = gpu_read(gpu, REG_AXXX_CP_IB1_BUFSZ),
++		.ib2_rem  = gpu_read(gpu, REG_AXXX_CP_IB2_BUFSZ),
++	};
++	bool progress;
++
++	if (!a3xx_hangcheck_progress)
++		return false;
++
++	progress = !!memcmp(&cp_state, &ring->last_cp_state, sizeof(cp_state));
++
++	ring->last_cp_state = cp_state;
++
++	return progress;
++}
++
+ static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
+ {
+ 	struct a3xx_gpu *a3xx_gpu = NULL;
+@@ -671,6 +696,7 @@ const struct adreno_gpu_funcs a3xx_gpu_funcs = {
+ 		.gpu_state_put = adreno_gpu_state_put,
+ 		.create_vm = adreno_create_vm,
+ 		.get_rptr = a3xx_get_rptr,
++		.progress = a3xx_progress,
+ 	},
+ 	.init = a3xx_gpu_init,
+ };
+-- 
+2.39.5
+

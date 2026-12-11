@@ -17,6 +17,8 @@ RUN sed -i 's/^Components: main$/Components: main non-free-firmware/' /etc/apt/s
       waybar fuzzel swaybg mako-notifier thunar gvfs mousepad libnotify-bin falkon \
       fonts-dejavu-core fonts-dejavu-mono fonts-font-awesome libglib2.0-bin adwaita-icon-theme xdg-utils \
       alsa-utils \
+      gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-base-apps gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+      gstreamer1.0-gl gstreamer1.0-libav ffmpeg mpv vlc v4l-utils \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 # Patched ModemManager (userspace/modemmanager), held so apt keeps it.
 COPY debs/ /tmp/debs/
@@ -62,6 +64,16 @@ RUN set -e; T=/tmp/tools; \
     install -m 644 $T/gui/foot.ini /home/lumia/.config/foot/foot.ini; \
     install -m 644 $T/gui/mako.config /home/lumia/.config/mako/config; \
     chown -R lumia:lumia /home/lumia/.config; \
+    # video: Venus H.264 decode (docs/VIDEO.md). lumia-play = GStreamer zero-copy player,
+    # lumia-vlc = VLC with the Venus options, mpv defaults to v4l2m2m-copy.
+    install -m 755 $T/video/lumia-play $T/video/lumia-vlc /usr/local/bin/; \
+    install -D -m 644 $T/video/mpv.conf /etc/mpv/mpv.conf; \
+    install -d /usr/local/share/applications; \
+    install -m 644 $T/video/lumia-play.desktop /usr/local/share/applications/; \
+    sed -e 's#^Exec=/usr/bin/vlc #Exec=/usr/local/bin/lumia-vlc #' -e 's#^TryExec=.*#TryExec=/usr/local/bin/lumia-vlc#' \
+        /usr/share/applications/vlc.desktop > /usr/local/share/applications/vlc.desktop; \
+    grep -q '^Exec=/usr/local/bin/lumia-vlc' /usr/local/share/applications/vlc.desktop; \
+    install -m 644 $T/video/mimeapps.list /etc/xdg/mimeapps.list; \
     install -d /etc/systemd/system/lumia-gui.service.d; \
     install -m 644 $T/gui/lumia-gui-dbus.conf /etc/systemd/system/lumia-gui.service.d/10-dbus-session.conf; \
     chmod 755 /usr/local/sbin/* /usr/local/bin/*; \

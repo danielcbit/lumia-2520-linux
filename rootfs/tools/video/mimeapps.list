@@ -1,0 +1,10 @@
+[Default Applications]
+video/mp4=lumia-play.desktop
+video/x-matroska=lumia-play.desktop
+video/quicktime=lumia-play.desktop
+video/x-msvideo=lumia-play.desktop
+video/mpeg=lumia-play.desktop
+video/webm=lumia-play.desktop
+video/3gpp=lumia-play.desktop
+video/x-m4v=lumia-play.desktop
+video/MP2T=lumia-play.desktop

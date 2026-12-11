@@ -1,0 +1,12 @@
+#!/bin/sh
+# lumia-play: hardware video player for the Lumia 2520.
+#
+# GStreamer decodes H.264 on Venus (v4l2h264dec) and glimagesink imports the
+# decoded NV12 buffers into the GPU as dma-bufs (EGLImage), so no frame is
+# copied by the CPU. labwc shows the "OpenGL Renderer" window fullscreen
+# (window rule in ~/.config/labwc/rc.xml).
+#
+# Keys (gst-play-1.0): space pause, left/right seek, +/- volume, q quit.
+# Other codecs fall back to software decoding automatically.
+[ $# -gt 0 ] || { echo "usage: lumia-play FILE|URI..." >&2; exit 2; }
+exec gst-play-1.0 --videosink=glimagesink "$@"

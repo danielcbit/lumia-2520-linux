@@ -1,0 +1,37 @@
+From 1d44fdc9ca3c952405a1012324d07d97f436770f Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Fri, 11 Dec 2026 09:59:25 +0000
+Subject: [PATCH 54/54] drm/msm: devfreq: do not wrap the busy time when the
+ counter restarts
+
+A GPU reset restarts the busy counter. The next devfreq sample then sees
+a counter below the saved value, the u64 difference wraps and trips the
+WARN_ON(busy_time > ~0LU) in msm_devfreq_get_dev_status() on 32-bit.
+Count such a sample as idle.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/gpu/drm/msm/msm_gpu_devfreq.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_gpu_devfreq.c b/drivers/gpu/drm/msm/msm_gpu_devfreq.c
+index 2e1d5c343..e41af4677 100644
+--- a/drivers/gpu/drm/msm/msm_gpu_devfreq.c
++++ b/drivers/gpu/drm/msm/msm_gpu_devfreq.c
+@@ -97,7 +97,12 @@ static int msm_devfreq_get_dev_status(struct device *dev,
+ 	}
+ 
+ 	busy_cycles = gpu->funcs->gpu_busy(gpu, &sample_rate);
+-	busy_time = busy_cycles - df->busy_cycles;
++	/*
++	 * A GPU reset restarts the busy counter; a counter that went backwards
++	 * would otherwise wrap into a huge busy time.
++	 */
++	busy_time = busy_cycles >= df->busy_cycles ?
++		    busy_cycles - df->busy_cycles : 0;
+ 	df->busy_cycles = busy_cycles;
+ 
+ 	mutex_unlock(&df->lock);
+-- 
+2.39.5
+

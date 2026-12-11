@@ -65,6 +65,8 @@ LTE modem (MSM8974 MSS).
   (patches 2-13); labwc runs with `WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128`
   on `card0` (simpledrm). Patch 24 maps simpledrm's buffers write-combined:
   without it, stale cache lines leave cursor and window trails.
+- The GPU stays runtime-resumed (`power/control=on`, `80-lumia-gpu-pm.rules`); idle
+  power is saved by clamping the clock instead. GPU hangs, recovery and GTK 4: [GPU.md](GPU.md).
 
 ## USB
 
@@ -91,5 +93,8 @@ management. Suspend is untested. The kernel is built without IPv6.
 - The RX-113 DT reserves 0x05000000-0x05003fff ("parking" carveouts). They
   date from an earlier trampoline-based parking implementation that the
   current code does not use. Drop them after a hardware test.
-- Patches 14, 16 and 22 need their author's Signed-off-by before upstream
+- Patches 14, 16, 22, 34 and 35 need their author's Signed-off-by before upstream
   submission (see `kernel/README.md`).
+- Some GPU workloads freeze the whole SoC, after which the MSM resets and the tablet
+  boots Windows (the default entry). Reproducible; the cause is open. See
+  [GPU.md](GPU.md).

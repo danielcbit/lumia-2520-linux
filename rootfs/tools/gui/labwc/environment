@@ -3,3 +3,7 @@ MOZ_ENABLE_WAYLAND=1
 GDK_BACKEND=wayland
 # Qt defaults to 9 pt; 128 dpi renders it as 12 pt (96 dpi basis)
 QT_FONT_DPI=128
+# GTK 4's GL renderer (ngl) hangs the Adreno 330 (Mesa freedreno a3xx; GTK issue 6594),
+# and every GPU reset restarts the desktop. Use the CPU renderer until Mesa is fixed.
+# To try GL for one app: GSK_RENDERER=ngl FD_MESA_DEBUG=flush <app> (see docs/GPU.md).
+GSK_RENDERER=cairo

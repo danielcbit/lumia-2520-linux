@@ -17,7 +17,7 @@ Docker.
 | Boot | ✅ | Windows Boot Manager → test-signed shim → GRUB → zImage + DTB. Needs the Secure Boot debug policy ("Golden Key") for test signing. |
 | CPU | ✅ | 4 cores, woken through the Microsoft Parking Protocol. CPU idle beyond WFI is off. |
 | Display | ✅ | UEFI framebuffer (simpledrm), 1920×1080. No panel driver: no brightness control or panel power-off. |
-| GPU | ✅ | Adreno 330 rendering (msm, render node) with the MSM8974 IOMMUs. labwc desktop. |
+| GPU | ✅ | Adreno 330 rendering (msm, render node) with the MSM8974 IOMMUs, frequency scaling, safe hang recovery. labwc desktop. GTK 4 apps use the CPU renderer: GTK's GL renderer hangs A3xx GPUs (Mesa bug). See [docs/GPU.md](docs/GPU.md). |
 | Storage | ✅ | eMMC and microSD. The root filesystem lives on the microSD card. |
 | USB | ✅ | Host mode: HID keyboard/mouse, hubs, a USB network gadget (tested with a NanoKVM). |
 | Wi-Fi | ✅ | AR6004 over SDIO, 2.4 and 5 GHz, WPA2-PSK, NetworkManager. |
@@ -25,7 +25,7 @@ Docker.
 | Touchscreen | ❌ | No driver. |
 | Battery, charging | ❌ | No fuel gauge or charger driver. |
 | Audio | ✅ | Stereo speakers (WCD9320 over SLIMbus, QDSP6), headphone-jack detection. Mic and headphones untested; no PipeWire yet. Needs the updated ADSP firmware from your Windows. See [docs/AUDIO.md](docs/AUDIO.md). |
-| Video decode | ✅ (H.264) | Hardware H.264 decode on Venus: 1080p60 real time in ffmpeg, GStreamer and mpv; works in VLC with extra options. Browsers are software-only for now. Needs the Venus firmware from your Windows. See [docs/VIDEO.md](docs/VIDEO.md). |
+| Video decode | ✅ (H.264) | Hardware H.264 decode on Venus with zero-copy display (`lumia-play`, any GStreamer app): 1080p30 with at most 2 of 300 frames dropped. mpv and VLC (`lumia-vlc`) decode on Venus and copy frames. Browsers are software-only for now. Needs the Venus firmware from your Windows. See [docs/VIDEO.md](docs/VIDEO.md). |
 | Cameras, Bluetooth, sensors | ❌ | Not started. |
 | Suspend | ❔ | Untested. |
 
@@ -63,7 +63,7 @@ GRUB jumps into a raw zImage instead of calling the EFI stub. See
 
 | Path | Contents |
 |---|---|
-| `kernel/` | The `rx113-v1` patch series on Linux v7.3.7 (51 patches), `rx113_defconfig`, build script |
+| `kernel/` | The `rx113-v2` patch series on Linux v7.3.7 (54 patches), `rx113_defconfig`, build script |
 | `initramfs/` | Rescue initramfs scripts (SD root selection, Wi-Fi power-up, NanoKVM USB network) and its build script |
 | `boot/shim/` | Patches to [imbushuo/boot-shim](https://github.com/imbushuo/boot-shim) and the build script |
 | `boot/grub/` | GRUB 2.12 patch, embedded configuration, kernel command line |
@@ -71,7 +71,7 @@ GRUB jumps into a raw zImage instead of calling the EFI stub. See
 | `firmware/` | Firmware fetch script and checksums (no firmware files) |
 | `userspace/modemmanager/` | ModemManager 1.24 patch and Debian package build |
 | `rootfs/` | Debian 13 armhf root filesystem (Dockerfile, overlay, LTE/Wi-Fi/GUI tools) |
-| `docs/` | Installation, boot chain, hardware notes, known issues |
+| `docs/` | Installation, boot chain, hardware notes, known issues, release notes ([RELEASES.md](docs/RELEASES.md)) |
 
 ## Upstream status
 

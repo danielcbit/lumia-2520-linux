@@ -1,6 +1,6 @@
-# rx113-v1 + 22 (unreleased): Linux v7.3.7 + 51 patches for the Nokia Lumia 2520 (RX-113)
+# rx113-v2: Linux v7.3.7 + 54 patches for the Nokia Lumia 2520 (RX-113)
 base: v7.3.7 e1447e1265ee1fd287d6caa579bc766627ff8123
-tree: 783fd143a8eb3c1338bad8ac1f22d78255dd5eb1  (kernel.org tarball, i.e. without the export-ignored Documentation/.renames.txt)
+tree: d1f826ab1a611e909afd9b8b4187331e67aa2d61  (kernel.org tarball, i.e. without the export-ignored Documentation/.renames.txt)
 
  1  6f23bef00 clk: qcom: mmcc-msm8974: add GENPD_FLAG_NO_STAY_ON
  2  b131c739a dt-bindings: iommu: qcom,iommu: document the MSM8974 IOMMUs
@@ -53,3 +53,6 @@ tree: 783fd143a8eb3c1338bad8ac1f22d78255dd5eb1  (kernel.org tarball, i.e. withou
 49  baac221fd soc: qcom: ocmem: fix the PSGSC_CTL register stride
 50  1e4b3d7cb soc: qcom: ocmem: give the video client an OCMEM offset
 51  ea55b91a4 media: venus: msm8974: document what OCMEM needs
+52  8d1d7e448 drm/msm/a3xx: drain the VBIF before the recovery soft reset
+53  c4a321779 drm/msm/a3xx: add hangcheck progress detection
+54  1d44fdc9c drm/msm: devfreq: do not wrap the busy time when the counter restarts

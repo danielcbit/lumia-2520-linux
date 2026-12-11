@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Video Player (hardware)
+GenericName=Video Player
+Comment=Play videos with Venus hardware decoding and zero-copy display
+Exec=lumia-play %F
+Icon=multimedia-video-player
+Terminal=false
+Categories=AudioVideo;Video;Player;
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/x-msvideo;video/mpeg;video/webm;video/3gpp;video/x-m4v;video/MP2T;

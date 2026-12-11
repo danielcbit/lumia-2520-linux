@@ -1,0 +1,112 @@
+From 8d1d7e4486dd4b3ffc2b540c0c7ee52fc5e45c3e Mon Sep 17 00:00:00 2001
+From: Daniel Bittencourt <daniel@danielcb.it>
+Date: Fri, 11 Dec 2026 09:59:25 +0000
+Subject: [PATCH 52/54] drm/msm/a3xx: drain the VBIF before the recovery soft
+ reset
+
+a3xx_recover() pulses RBBM_SW_RESET_CMD while the hung GPU may still have
+AXI transactions in flight; kgsl halts the VBIF XIN clients and waits for
+their acknowledgement before a soft reset.
+
+Since "Drain VBIF before GPU suspend", adreno_recover() also cannot power
+cycle an a3xx: it calls ->pm_suspend(), a3xx_pm_suspend() waits for the
+hung GPU to go idle, times out after a second ("timeout waiting to drain
+ringbuffer 0 rptr/wptr = 0/..."), returns -EBUSY and skips the suspend,
+which adreno_recover() ignores before resuming again. Each recovery leaves
+clocks and bus votes one reference higher.
+
+Halt the VBIF before the soft reset and skip the idle wait in
+a3xx_pm_suspend() while recovering.
+
+Tested on MSM8974 (Adreno 330, Nokia Lumia 2520): 16 GTK 4 and glmark2
+induced hangs recovered without a drain timeout. This does not cure the
+SoC freeze that GTK 4 with FD_MESA_DEBUG=nobin causes on this board: that
+freeze happens before the hangcheck fires.
+
+Signed-off-by: Daniel Bittencourt <daniel@danielcb.it>
+---
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.c | 26 ++++++++++++++++++++++++++
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.h |  3 +++
+ 2 files changed, 29 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+index c3d137c0b..f0d9eef85 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -29,6 +29,7 @@ extern bool hang_debug;
+ 
+ static void a3xx_dump(struct msm_gpu *gpu);
+ static bool a3xx_idle(struct msm_gpu *gpu);
++static int a3xx_vbif_halt(struct msm_gpu *gpu);
+ 
+ static void a3xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
+ {
+@@ -367,6 +368,7 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
+ 
+ static void a3xx_recover(struct msm_gpu *gpu)
+ {
++	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
+ 	int i;
+ 
+ 	adreno_dump_info(gpu);
+@@ -380,10 +382,29 @@ static void a3xx_recover(struct msm_gpu *gpu)
+ 	if (hang_debug)
+ 		a3xx_dump(gpu);
+ 
++	/*
++	 * Stop the hung GPU's memory clients and let their AXI transactions
++	 * drain before the soft reset, as kgsl does. Resetting the core with
++	 * transactions still in flight can lock up the bus fabric; on MSM8974
++	 * the whole SoC then freezes without a message. The halt request is
++	 * released by a3xx_vbif_halt() itself; a timeout is not fatal here.
++	 */
++	if (a3xx_vbif_halt(gpu))
++		DRM_DEV_ERROR(&gpu->pdev->dev, "VBIF did not drain before reset\n");
++
+ 	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 1);
+ 	gpu_read(gpu, REG_A3XX_RBBM_SW_RESET_CMD);
+ 	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 0);
++
++	/*
++	 * adreno_recover() power-cycles through ->pm_suspend(). The hung GPU
++	 * never goes idle, so a3xx_pm_suspend() would wait a second, return
++	 * -EBUSY and skip the suspend (adreno_recover() ignores the error),
++	 * leaving the clocks and bus votes one reference higher per recovery.
++	 */
++	a3xx_gpu->recovering = true;
+ 	adreno_recover(gpu);
++	a3xx_gpu->recovering = false;
+ }
+ 
+ static void a3xx_destroy(struct msm_gpu *gpu)
+@@ -533,8 +554,13 @@ static int a3xx_vbif_halt(struct msm_gpu *gpu)
+ 
+ static int a3xx_pm_suspend(struct msm_gpu *gpu)
+ {
++	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
+ 	int ret;
+ 
++	/* recovery has already halted the VBIF and reset the core */
++	if (a3xx_gpu->recovering)
++		return msm_gpu_pm_suspend(gpu);
++
+ 	if (!a3xx_idle(gpu))
+ 		return -EBUSY;
+ 
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.h b/drivers/gpu/drm/msm/adreno/a3xx_gpu.h
+index 3d4ec9dbd..f04ef8466 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.h
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.h
+@@ -18,6 +18,9 @@
+ struct a3xx_gpu {
+ 	struct adreno_gpu base;
+ 
++	/* set while a3xx_recover() runs: the GPU is hung, do not wait for idle */
++	bool recovering;
++
+ 	/* if OCMEM is used for GMEM: */
+ 	struct adreno_ocmem ocmem;
+ };
+-- 
+2.39.5
+

@@ -1,0 +1,10 @@
+#!/bin/sh
+# lumia-vlc: VLC 3 with Venus hardware H.264 decoding.
+#
+# VLC reaches Venus through FFmpeg's h264_v4l2m2m decoder. VLC never sets the
+# decoder's packet time base, so without pkt_timebase every frame comes back
+# undated and VLC drops all of them. Files that are not H.264 keep VLC's normal
+# decoder (VLC checks the codec id). VLC 3's Qt interface needs Xwayland.
+export QT_QPA_PLATFORM=xcb
+exec /usr/bin/vlc --avcodec-codec=h264_v4l2m2m --avcodec-hw=none \
+	"--avcodec-options={pkt_timebase=1/1000000}" "$@"

@@ -12,4 +12,10 @@
     <keybind key="W-Up"><action name="ToggleMaximize" /></keybind>
   </keyboard>
   <mouse><default /></mouse>
+  <windowRules>
+    <!-- lumia-play / glimagesink video windows: fullscreen, no decorations -->
+    <windowRule title="OpenGL Renderer" serverDecoration="no">
+      <action name="ToggleFullscreen" />
+    </windowRule>
+  </windowRules>
 </labwc_config>
